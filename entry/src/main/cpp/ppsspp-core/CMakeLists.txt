@@ -18,7 +18,6 @@ if(${CMAKE_CXX_COMPILER_ID} MATCHES "Clang")
 	set(CLANG ON)
 	message("Clang enabled")
 endif()
-
 if(FORCED_CPU)
 	message("Detected CPU (${CMAKE_SYSTEM_PROCESSOR}) overridden as: ${FORCED_CPU}")
 	set(CMAKE_SYSTEM_PROCESSOR ${FORCED_CPU})
@@ -77,22 +76,26 @@ endif()
 
 if(NOT ANDROID AND NOT IOS)
 	if(ARM_DEVICE OR SIMULATOR)
-		set(     ON)
+		set(USING_EGL ON)
 	endif()
 endif()
 
-if(${CMAKE_SYSTEM_NAME} MATCHES "Linux" AND NOT USE_LIBNX)
-	set(LINUX ON)
-	add_definitions(-D__STDC_CONSTANT_MACROS)
-endif()
 
 if(${CMAKE_SYSTEM_NAME} MATCHES "Android")
 	set(ANDROID ON)
 endif()
+if(${CMAKE_SYSTEM_NAME} MATCHES "OHOS")
+	set(OHOS ON)
+endif()
+message("CMAKE_SYSTEM_NAME: ${CMAKE_SYSTEM_NAME} ${OHOS}")
 
 # We only support Vulkan on Unix, macOS (by MoltenVK), Android and Windows.
 if(ANDROID OR WIN32 OR (UNIX AND NOT ARM_NO_VULKAN))
 	set(VULKAN ON)
+endif()
+
+if(OHOS OR WIN32 OR (UNIX AND NOT ARM_NO_VULKAN))
+	set(VULKAN OFF)
 endif()
 
 # Default to bundled SDL2 on macOS, system SDL2 elsewhere.
@@ -107,8 +110,6 @@ if(NOT IOS)
 	list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/cmake/sdl)
 endif()
 
-include(ccache)
-include(GNUInstallDirs)
 
 add_definitions(-DASSETS_DIR="${CMAKE_INSTALL_FULL_DATADIR}/ppsspp/assets/")
 
@@ -159,7 +160,7 @@ option(USE_SYSTEM_MINIUPNPC "Dynamically link against system miniUPnPc" ${USE_SY
 option(USE_ASAN "Use address sanitizer" OFF)
 option(USE_UBSAN "Use undefined behaviour sanitizer" OFF)
 
-if(UNIX AND NOT (APPLE OR ANDROID) AND VULKAN)
+if(UNIX AND NOT (APPLE OR ANDROID OR OHOS) AND VULKAN)
 	if(USING_X11_VULKAN)
 		message("Using X11 for Vulkan")
 		find_package(X11)
@@ -197,12 +198,22 @@ if(ANDROID)
 	set(USING_GLES2 ON)
 endif()
 
+if(OHOS)
+	set(MOBILE_DEVICE ON)
+	set(USING_GLES2 ON)
+endif()
+
 if(ANDROID AND NOT LIBRETRO)
 	set(CoreLibName ppsspp_jni)
 	set(CoreLinkType SHARED)
 else()
 	set(CoreLibName Core)
 	set(CoreLinkType STATIC)
+endif()
+
+if(OHOS AND NOT LIBRETRO)
+	set(CoreLibName ppsspp_jni)
+	set(CoreLinkType SHARED)
 endif()
 
 if(NOT ANDROID AND NOT WIN32 AND (NOT APPLE OR IOS))
@@ -227,13 +238,8 @@ if(OPENXR)
 elseif(NOT OPENGL_LIBRARIES AND USING_GLES2)
 	set(OPENGL_LIBRARIES GLESv2 EGL)
 endif()
+message("OPENGL_LIBRARIES " ${OPENGL_LIBRARIES} )
 
-if(NOT OPENGL_LIBRARIES)
-	if(POLICY CMP0072)
-		cmake_policy(SET CMP0072 NEW)
-	endif()
-	find_package(OpenGL REQUIRED)
-endif()
 
 if(USING_EGL)
 	if(NOT EGL_LIBRARIES)
@@ -370,20 +376,7 @@ if(NOT MSVC)
 
 	# Don't compile with strict aliasing, we're not 100% aliasing-safe
 	add_compile_options(-fno-strict-aliasing)
-	if(${CMAKE_C_COMPILER_ID} STREQUAL "Intel")
-		set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -parallel -fopenmp")
-	endif()
-
 	add_definitions(-fno-math-errno)
-
-	if(X86 OR X86_64)
-		# enable sse2 code generation
-		add_definitions(-msse2)
-		if(NOT X86_64 AND NOT CLANG)
-			add_definitions(-mfpmath=sse)
-			# add_definitions(-mstackrealign)
-		 endif()
-	endif()
 
 	if(ANDROID)
 		add_definitions(-fsigned-char)
@@ -400,8 +393,8 @@ else()
 endif()
 
 if(NOT ANDROID)
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+    set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+    set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 endif()
 
 # This sets up the MSVC project dirs according to the physical project dirs
@@ -798,7 +791,7 @@ setup_target_project(Common Common)
 target_link_libraries(Common Ext::Snappy cpu_features)
 
 if(ARM64)
-    if(ANDROID)
+    if(ANDROID OR OHOS)
         target_link_libraries(Common adrenotools)
     endif()
 endif()
@@ -855,8 +848,7 @@ if(USE_FFMPEG)
 			endif()
 		endif()
 	endif()
-
-	find_package(FFmpeg REQUIRED avcodec avformat avutil swresample swscale)
+	#find_package(FFmpeg REQUIRED avcodec avformat avutil swresample swscale)
 endif(USE_FFMPEG)
 
 find_package(ZLIB)
@@ -2023,10 +2015,6 @@ else()
 	add_definitions(-DNO_ARMIPS=1)
 endif()
 
-# needed for VK_USE_PLATFORM_XCB_KHR only
-#if(VULKAN AND NOT WIN32)
-#	target_link_libraries(native X11-xcb X11)
-#endif()
 
 set(GlslangLibs glslang OGLCompiler OSDependent SPIRV spirv-cross-glsl)
 
@@ -2059,9 +2047,6 @@ target_link_libraries(${CoreLibName} Common native chdr kirk cityhash sfmt19937 
 
 if(NOT HTTPS_NOT_AVAILABLE)
 	target_link_libraries(${CoreLibName} naett)
-	if(WIN32)
-		target_link_libraries(${CoreLibName} winhttp)
-	endif()
 endif()
 
 target_compile_features(${CoreLibName} PUBLIC cxx_std_17)
@@ -2080,89 +2065,6 @@ if(FFmpeg_FOUND)
 	)
 endif()
 
-# Discord integration
-if(USE_DISCORD AND NOT IOS AND NOT LIBRETRO)
-	add_definitions(-DUSE_DISCORD=1)
-	target_link_libraries(${CoreLibName} discord-rpc)
-endif()
-
-# miniUPnPc integration (MiniUPnPc supposed to works on any POSIX system, not sure if some of these are redundant/not needed tho)
-if(USE_MINIUPNPC)
-	if(USE_SYSTEM_MINIUPNPC)
-		find_package(MINIUPNPC REQUIRED)
-		target_include_directories(${CoreLibName} PRIVATE ${MINIUPNP_INCLUDE_DIR})
-		target_link_libraries(${CoreLibName} ${MINIUPNP_LIBRARY})
-		add_definitions(-DWITH_UPNP -DUSE_SYSTEM_MINIUPNPC)
-	else()
-		set (MINIUPNPC_VERSION 2.1) # used by miniupnpcstrings.h.cmake
-		set (MINIUPNPC_API_VERSION 17)
-		option(UPNPC_BUILD_STATIC "Build static library" TRUE)
-		option(NO_GETADDRINFO "Define NO_GETADDRINFO" FALSE)
-		mark_as_advanced(NO_GETADDRINFO)
-		if (NO_GETADDRINFO)
-			add_definitions(-DNO_GETADDRINFO)
-		endif()
-
-		if (NOT WIN32)
-			add_definitions (-DMINIUPNPC_SET_SOCKET_TIMEOUT)
-			add_definitions (-D_BSD_SOURCE -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200112L)
-		endif()
-		if (MACOSX)
-			add_definitions (-D_DARWIN_C_SOURCE)
-		endif()
-		if(WIN32)
-			add_definitions(-DWIN32 -DMINIUPNP_EXPORTS)
-		else()
-			add_definitions(-fPIC)
-		endif()
-
-		add_definitions(-DWITH_UPNP -DMINIUPNP_STATICLIB)
-		set(MINIUPNP_DIR "ext/miniupnp/miniupnpc")
-		include_directories(${CMAKE_CURRENT_BINARY_DIR})
-		configure_file(${MINIUPNP_DIR}/miniupnpcstrings.h.cmake ${CMAKE_CURRENT_BINARY_DIR}/miniupnpcstrings.h) # by default miniupnp repo doesn't contains miniupnpcstrings.h and need to be generated
-		set(MINIUPNPC_SOURCES
-			# the needed bits of miniupnpc (no python module, no tests, no cli)
-			${MINIUPNP_DIR}/addr_is_reserved.c
-			${MINIUPNP_DIR}/connecthostport.c
-			${MINIUPNP_DIR}/igd_desc_parse.c
-			${MINIUPNP_DIR}/minisoap.c
-			${MINIUPNP_DIR}/minissdpc.c
-			${MINIUPNP_DIR}/miniupnpc.c
-			${MINIUPNP_DIR}/miniwget.c
-			${MINIUPNP_DIR}/minixml.c
-			${MINIUPNP_DIR}/minixmlvalid.c
-			${MINIUPNP_DIR}/portlistingparse.c
-			${MINIUPNP_DIR}/receivedata.c
-			#${MINIUPNP_DIR}/upnpc.c # causing an error due to already existing _main()
-			${MINIUPNP_DIR}/upnpcommands.c
-			${MINIUPNP_DIR}/upnpdev.c
-			${MINIUPNP_DIR}/upnperrors.c
-			${MINIUPNP_DIR}/upnpreplyparse.c
-			${CMAKE_CURRENT_BINARY_DIR}/miniupnpcstrings.h
-		)
-		if (NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "AmigaOS")
-			#set(MINIUPNPC_SOURCES ${MINIUPNPC_SOURCES} minissdpc.c) # causing an error due to duplication in MINIUPNPC_SOURCES?
-		endif()
-		if (WIN32)
-			set_source_files_properties(${MINIUPNPC_SOURCES} PROPERTIES  COMPILE_DEFINITIONS "MINIUPNP_STATICLIB;MINIUPNP_EXPORTS")
-			set(LDLIBS ws2_32 iphlpapi ${LDLIBS})
-		#elseif (CMAKE_SYSTEM_NAME STREQUAL "Solaris")
-		#  find_library (SOCKET_LIBRARY NAMES socket)
-		#  find_library (NSL_LIBRARY NAMES nsl)
-		#  find_library (RESOLV_LIBRARY NAMES resolv)
-		#  set (LDLIBS ${SOCKET_LIBRARY} ${NSL_LIBRARY} ${RESOLV_LIBRARY} ${LDLIBS})
-		endif()
-		if (UPNPC_BUILD_STATIC)
-			add_library(miniupnpc STATIC ${MINIUPNPC_SOURCES})
-			target_link_libraries(${CoreLibName} miniupnpc ${LDLIBS})
-			set(UPNPC_LIBRARY miniupnpc)
-			if (MSVC)
-				# Suppress noise warnings
-				target_compile_definitions(miniupnpc PRIVATE _CRT_SECURE_NO_WARNINGS _WINSOCK_DEPRECATED_NO_WARNINGS)
-			endif()
-		endif()
-	endif()
-endif()
 
 setup_target_project(${CoreLibName} Core)
 
@@ -2170,9 +2072,7 @@ setup_target_project(${CoreLibName} Core)
 add_custom_target(GitVersion DEPENDS something_that_never_exists)
 
 set(WIN_VERSION_CMD "")
-if (WIN32)
-	set(WIN_VERSION_CMD COMMAND ${CMAKE_SOURCE_DIR}/Windows/git-version-gen.cmd PPSSPPWindows)
-endif()
+
 
 add_custom_command(OUTPUT something_that_never_exists
 	COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
@@ -2240,41 +2140,6 @@ if(HEADLESS)
 	setup_target_project(PPSSPPHeadless headless)
 endif()
 
-if(UNITTEST)
-	add_executable(PPSSPPUnitTest
-		unittest/UnitTest.cpp
-		unittest/TestShaderGenerators.cpp
-		unittest/TestArmEmitter.cpp
-		unittest/TestArm64Emitter.cpp
-		unittest/TestIRPassSimplify.cpp
-		unittest/TestX64Emitter.cpp
-		unittest/TestVertexJit.cpp
-		unittest/TestVFS.cpp
-		unittest/TestRiscVEmitter.cpp
-		unittest/TestSoftwareGPUJit.cpp
-		unittest/TestThreadManager.cpp
-		unittest/JitHarness.cpp
-		Core/MIPS/ARM/ArmRegCache.cpp
-		Core/MIPS/ARM/ArmRegCacheFPU.cpp
-	)
-	target_link_libraries(PPSSPPUnitTest ${COCOA_LIBRARY} ${QUARTZ_CORE_LIBRARY} ${IOKIT_LIBRARY} ${LinkCommon} Common)
-	setup_target_project(PPSSPPUnitTest unittest)
-	add_test(arm64_emitter PPSSPPUnitTest Arm64Emitter)
-	add_test(arm_emitter PPSSPPUnitTest ArmEmitter)
-	add_test(x64_emitter PPSSPPUnitTest X64Emitter)
-	add_test(vertex_jit PPSSPPUnitTest VertexJit)
-	add_test(asin PPSSPPUnitTest Asin)
-	add_test(sincos PPSSPPUnitTest SinCos)
-	add_test(vfpu_sincos PPSSPPUnitTest VFPUSinCos)
-	add_test(math_util PPSSPPUnitTest MathUtil)
-	add_test(parsers PPSSPPUnitTest Parsers)
-	add_test(jit PPSSPPUnitTest Jit)
-	add_test(matrix_transpose PPSSPPUnitTest MatrixTranspose)
-	add_test(parse_lbn PPSSPPUnitTest ParseLBN)
-	add_test(quick_texhash PPSSPPUnitTest QuickTexHash)
-	add_test(clz PPSSPPUnitTest CLZ)
-	add_test(shadergen PPSSPPUnitTest ShaderGenerators)
-endif()
 
 if(LIBRETRO)
 	add_subdirectory(libretro)
@@ -2289,13 +2154,13 @@ if(TargetBin)
 endif()
 
 # installs
-if(NOT ANDROID)
+if(NOT ANDROID AND NOT OHOS)
 	file(INSTALL ${BigFontAssets} DESTINATION assets)
 	file(INSTALL ${NativeAssets} DESTINATION assets)
 	file(INSTALL assets/flash0 DESTINATION assets)
 endif()
 
-if(UNIX AND NOT ANDROID AND NOT APPLE)
+if(UNIX AND NOT ANDROID AND NOT OHOS AND NOT APPLE)
 	configure_file(
 		"${CMAKE_SOURCE_DIR}/ppsspp.desktop.in"
 		"${CMAKE_BINARY_DIR}/ppsspp.desktop"
