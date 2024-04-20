@@ -189,7 +189,7 @@ class HistoryBuffer {
 public:
 	T &Add(size_t index) {
 #ifdef _DEBUG
-		_dbg_assert_((int64_t)index >= 0);
+		_dbg_assert_(index >= 0);
 #endif
 		if (index > maxIndex_)
 			maxIndex_ = index;

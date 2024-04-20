@@ -499,16 +499,11 @@ set(CommonVR
 	Common/VR/VRRenderer.h
 )
 include_directories(ext/openxr)
-
+include_directories(.)
 add_library(Common STATIC
 	${CommonX86}
 	${CommonARM}
 	${CommonARM64}
-	${CommonMIPS}
-	${CommonRISCV64}
-	${CommonLOONGARCH64}
-	${CommonD3D}
-	${CommonVR}
 	Common/Serialize/Serializer.cpp
 	Common/Serialize/Serializer.h
 	Common/Serialize/SerializeDeque.h

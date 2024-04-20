@@ -10,7 +10,9 @@
 #include "Common/Log.h"
 #include "Common/Data/Encoding/Utf8.h"
 
+#if defined(__ANDROID__)
 #include "android/jni/app-android.h"
+#endif
 
 #if PPSSPP_PLATFORM(UWP) && !defined(__LIBRETRO__)
 #include "UWP/UWPHelpers/StorageManager.h"
@@ -23,13 +25,13 @@
 #endif
 
 Path::Path(std::string_view str) {
-	Init(str);
+    Init(str);
 }
 
 #if PPSSPP_PLATFORM(WINDOWS)
 Path::Path(const std::wstring &str) {
 	type_ = PathType::NATIVE;
-	Init(ConvertWStringToUTF8(str));
+    Init(ConvertWStringToUTF8(str));
 }
 #endif
 
@@ -40,7 +42,9 @@ void Path::Init(std::string_view str) {
 	} else if (startsWith(str, "http://") || startsWith(str, "https://")) {
 		type_ = PathType::HTTP;
 		path_ = str;
-	} else if (Android_IsContentUri(str)) {
+	}
+    #if defined(__ANDROID__)
+    else if (Android_IsContentUri(str)) {
 		// Content URIs on non scoped-storage (and possibly other cases?) can contain
 		// "raw:/" URIs inside. This happens when picking the Download folder using the folder browser
 		// on Android 9.
@@ -59,7 +63,9 @@ void Path::Init(std::string_view str) {
 			type_ = PathType::CONTENT_URI;
 			path_ = str;
 		}
-	} else {
+	}
+    #endif
+    else {
 		type_ = PathType::NATIVE;
 		path_ = str;
 	}
