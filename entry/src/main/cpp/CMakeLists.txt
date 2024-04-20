@@ -10,3 +10,4 @@ include_directories(${NATIVERENDER_ROOT_PATH}
 add_library(entry SHARED hello.cpp)
 target_link_libraries(entry PUBLIC libace_napi.z.so)
 add_subdirectory(ppsspp-core)
+target_link_libraries(entry PUBLIC ppsspp_core)

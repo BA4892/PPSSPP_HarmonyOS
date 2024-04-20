@@ -1,6 +1,20 @@
 {
   "app": {
-    "signingConfigs": [],
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "C:\\Users\\Administrator\\.ohos\\config\\auto_debug_ppsspp-harmonyos_com.xiaobai.ppsspp_30086000717718202.cer",
+          "storePassword": "0000001A260D31E67ECD1026B29D0A1F534B2B576D6E97A8310B6EE1BB210B70890EE7FB5532B137BEAD",
+          "keyAlias": "debugKey",
+          "keyPassword": "0000001AA9054960A138311C09650489A86AA7652558875C20323249C210A3AAA28489484F3A8AA50530",
+          "profile": "C:\\Users\\Administrator\\.ohos\\config\\auto_debug_ppsspp-harmonyos_com.xiaobai.ppsspp_30086000717718202.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "C:\\Users\\Administrator\\.ohos\\config\\auto_debug_ppsspp-harmonyos_com.xiaobai.ppsspp_30086000717718202.p12"
+        }
+      }
+    ],
     "compileSdkVersion": 9,
     "compatibleSdkVersion": 9,
     "products": [

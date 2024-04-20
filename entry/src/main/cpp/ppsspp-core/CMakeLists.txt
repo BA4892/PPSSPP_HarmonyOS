@@ -159,7 +159,7 @@ option(USE_SYSTEM_ZSTD "Dynamically link against system zstd" ${USE_SYSTEM_ZSTD}
 option(USE_SYSTEM_MINIUPNPC "Dynamically link against system miniUPnPc" ${USE_SYSTEM_MINIUPNPC})
 option(USE_ASAN "Use address sanitizer" OFF)
 option(USE_UBSAN "Use undefined behaviour sanitizer" OFF)
-
+message(xxxx ${USE_SYSTEM_ZSTD})
 if(UNIX AND NOT (APPLE OR ANDROID OR OHOS) AND VULKAN)
 	if(USING_X11_VULKAN)
 		message("Using X11 for Vulkan")
@@ -212,7 +212,7 @@ else()
 endif()
 
 if(OHOS AND NOT LIBRETRO)
-	set(CoreLibName ppsspp_jni)
+	set(CoreLibName ppsspp_core)
 	set(CoreLinkType SHARED)
 endif()
 
@@ -752,6 +752,7 @@ add_library(Common STATIC
 	Common/LogReporting.cpp
 	Common/LogReporting.h
 	Common/MemArenaAndroid.cpp
+	Common/MemArenaOHOS.cpp
 	Common/MemArenaDarwin.cpp
 	Common/MemArenaPosix.cpp
 	Common/MemArenaWin32.cpp
@@ -1112,10 +1113,9 @@ if(ANDROID)
 		android/jni/AndroidAudio.h
 		android/jni/OpenSLContext.cpp
 		android/jni/OpenSLContext.h
+	    android/jni/TestRunner.cpp
 	)
 endif()
-
-
 
 if(NOT LIBRETRO)
 	list(APPEND NativeAppSource
@@ -1124,8 +1124,9 @@ if(NOT LIBRETRO)
 	)
 endif()
 
+
+
 list(APPEND NativeAppSource
-	android/jni/TestRunner.cpp
 	UI/DiscordIntegration.cpp
 	UI/NativeApp.cpp
 	UI/BackgroundAudio.h
@@ -1196,6 +1197,7 @@ list(APPEND NativeAppSource
 	UI/RetroAchievementScreens.h
 )
 
+
 if(ANDROID)
 	if(ARM)
 		set(NativeAppSource ${NativeAppSource} android/jni/ArmEmitterTest.cpp)
@@ -1203,11 +1205,14 @@ if(ANDROID)
 		set(NativeAppSource ${NativeAppSource} android/jni/Arm64EmitterTest.cpp)
 	endif()
 
-	if (NOT LIBRETRO)
-		set(nativeExtra ${nativeExtra} ${NativeAppSource})
-	endif()
-endif()
 
+endif()
+if(OHOS)
+    list(APPEND nativeExtra app-ohos.cpp)
+	if (NOT LIBRETRO)
+        set(nativeExtra ${nativeExtra} ${NativeAppSource})
+    endif()
+endif()
 
 add_library(native STATIC
 	${nativeExtra}
@@ -1437,37 +1442,6 @@ set(GPU_VULKAN
 	GPU/Vulkan/VulkanUtil.h
 )
 
-set(GPU_D3D9
-	GPU/Directx9/DrawEngineDX9.cpp
-	GPU/Directx9/DrawEngineDX9.h
-	GPU/Directx9/FramebufferManagerDX9.cpp
-	GPU/Directx9/FramebufferManagerDX9.h
-	GPU/Directx9/GPU_DX9.cpp
-	GPU/Directx9/GPU_DX9.h
-	GPU/Directx9/ShaderManagerDX9.cpp
-	GPU/Directx9/ShaderManagerDX9.h
-	GPU/Directx9/StateMappingDX9.cpp
-	GPU/Directx9/StateMappingDX9.h
-	GPU/Directx9/TextureCacheDX9.cpp
-	GPU/Directx9/TextureCacheDX9.h
-)
-
-set(GPU_D3D11
-	GPU/D3D11/DrawEngineD3D11.cpp
-	GPU/D3D11/DrawEngineD3D11.h
-	GPU/D3D11/FramebufferManagerD3D11.cpp
-	GPU/D3D11/FramebufferManagerD3D11.h
-	GPU/D3D11/GPU_D3D11.cpp
-	GPU/D3D11/GPU_D3D11.h
-	GPU/D3D11/D3D11Util.cpp
-	GPU/D3D11/D3D11Util.h
-	GPU/D3D11/ShaderManagerD3D11.cpp
-	GPU/D3D11/ShaderManagerD3D11.h
-	GPU/D3D11/StateMappingD3D11.cpp
-	GPU/D3D11/StateMappingD3D11.h
-	GPU/D3D11/TextureCacheD3D11.cpp
-	GPU/D3D11/TextureCacheD3D11.h
-)
 
 # We build Vulkan even on Apple to avoid annoying build differences.
 set(GPU_IMPLS ${GPU_GLES} ${GPU_VULKAN})
@@ -2007,13 +1981,12 @@ if(USE_SYSTEM_ZSTD)
 else()
 	set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "we don't need zstd programs" FORCE)
 	set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "we don't use any old zstd files" FORCE)
-	add_subdirectory(ext/zstd/build/cmake EXCLUDE_FROM_ALL)
+	add_subdirectory(ext/zstd/build/cmake )
 	set(CoreExtraLibs ${CoreExtraLibs} libzstd_static)
 	include_directories(ext/zstd/lib)
 endif()
 
 include_directories(ext/libchdr/include)
-
 target_link_libraries(${CoreLibName} Common native chdr kirk cityhash sfmt19937 xbrz xxhash rcheevos ${GlslangLibs}
 	${CoreExtraLibs} ${OPENGL_LIBRARIES} ${X11_LIBRARIES} ${CMAKE_DL_LIBS})
 

@@ -60,8 +60,9 @@
 // TODO: Find a better place for this.
 http::RequestManager g_DownloadManager;
 
-Config g_Config;
+const char *PPSSPP_GIT_VERSION = "v1.17.1-1-g96c1e0682";
 
+Config g_Config;
 static bool jitForcedOff;
 
 // Not in Config.h because it's #included a lot.
