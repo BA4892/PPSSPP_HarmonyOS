@@ -484,20 +484,8 @@ source_group(LOONGARCH64 FILES ${CommonLOONGARCH64})
 
 
 set(CommonVR
-	Common/VR/OpenXRLoader.cpp
-	Common/VR/OpenXRLoader.h
 	Common/VR/PPSSPPVR.cpp
 	Common/VR/PPSSPPVR.h
-	Common/VR/VRBase.cpp
-	Common/VR/VRBase.h
-	Common/VR/VRFramebuffer.cpp
-	Common/VR/VRFramebuffer.h
-	Common/VR/VRInput.cpp
-	Common/VR/VRInput.h
-	Common/VR/VRMath.cpp
-	Common/VR/VRMath.h
-	Common/VR/VRRenderer.cpp
-	Common/VR/VRRenderer.h
 )
 include_directories(ext/openxr)
 include_directories(.)
@@ -505,6 +493,8 @@ add_library(Common STATIC
 	${CommonX86}
 	${CommonARM}
 	${CommonARM64}
+	${CommonVR}
+	${CommonMIPS}
 	Common/Serialize/Serializer.cpp
 	Common/Serialize/Serializer.h
 	Common/Serialize/SerializeDeque.h
