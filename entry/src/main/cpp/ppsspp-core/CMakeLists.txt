@@ -233,10 +233,11 @@ include_directories(ext/glslang)
 # Anyway, glew will be going away anyway.
 include_directories(ext/glew)
 
-if(OPENXR)
+if(OPENXR OR OHOS)
 	set(OPENGL_LIBRARIES GLESv3 EGL)
 elseif(NOT OPENGL_LIBRARIES AND USING_GLES2)
 	set(OPENGL_LIBRARIES GLESv2 EGL)
+
 endif()
 message("OPENGL_LIBRARIES " ${OPENGL_LIBRARIES} )
 
@@ -786,7 +787,7 @@ setup_target_project(Common Common)
 target_link_libraries(Common Ext::Snappy cpu_features)
 
 if(ARM64)
-    if(ANDROID OR OHOS)
+    if(ANDROID)
         target_link_libraries(Common adrenotools)
     endif()
 endif()
@@ -1396,20 +1397,7 @@ list(APPEND CoreExtra
 	Core/MIPS/MIPS/MipsJit.h
 )
 
-list(APPEND CoreExtra
-	Core/MIPS/RiscV/RiscVAsm.cpp
-	Core/MIPS/RiscV/RiscVCompALU.cpp
-	Core/MIPS/RiscV/RiscVCompBranch.cpp
-	Core/MIPS/RiscV/RiscVCompFPU.cpp
-	Core/MIPS/RiscV/RiscVCompLoadStore.cpp
-	Core/MIPS/RiscV/RiscVCompSystem.cpp
-	Core/MIPS/RiscV/RiscVCompVec.cpp
-	Core/MIPS/RiscV/RiscVJit.cpp
-	Core/MIPS/RiscV/RiscVJit.h
-	Core/MIPS/RiscV/RiscVRegCache.cpp
-	Core/MIPS/RiscV/RiscVRegCache.h
-	GPU/Common/VertexDecoderRiscV.cpp
-)
+
 
 if(NOT MOBILE_DEVICE)
 	set(CoreExtra ${CoreExtra}
@@ -1994,7 +1982,6 @@ add_library(${CoreLibName} ${CoreLinkType}
 	ext/disarm.h
 	ext/riscv-disas.cpp
 	ext/riscv-disas.h
-	${CMAKE_CURRENT_BINARY_DIR}/git-version.cpp
 )
 
 if(ANDROID)
@@ -2063,22 +2050,9 @@ endif()
 
 setup_target_project(${CoreLibName} Core)
 
-# Generate git-version at build time.
-add_custom_target(GitVersion DEPENDS something_that_never_exists)
 
 set(WIN_VERSION_CMD "")
 
-
-add_custom_command(OUTPUT something_that_never_exists
-	COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
-		-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
-		-P ${CMAKE_CURRENT_SOURCE_DIR}/git-version.cmake
-	${WIN_VERSION_CMD})
-
-set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/git-version.cpp
-	PROPERTIES GENERATED TRUE
-	SKIP_AUTOMOC ON)
-add_dependencies(${CoreLibName} GitVersion)
 
 
 list(APPEND LinkCommon ${CoreLibName} ${CMAKE_THREAD_LIBS_INIT})

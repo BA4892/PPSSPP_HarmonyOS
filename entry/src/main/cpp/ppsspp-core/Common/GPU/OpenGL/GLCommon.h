@@ -5,10 +5,15 @@
 #if PPSSPP_PLATFORM(IOS)
 #include <OpenGLES/ES3/gl.h>
 #include <OpenGLES/ES3/glext.h>
-#elif defined(USING_GLES2)
-#include <GLES2/gl2.h>
-#include <GLES2/gl2ext.h>
+#elif defined(USING_GLES2) && !defined(__OHOS__)
+#include <GLES3/gl31.h>
+#include <GLES/gl2ext.h>
 #define GL_BGRA_EXT 0x80E1
+#elif defined(__OHOS__)
+#include <GLES3/gl31.h>
+#include <GLES3/gl3platform.h>
+#define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
+#define GL_TEXTURE_MAX_ANISOTROPY_EXT     0x84FE
 #else // OpenGL
 #include "GL/glew.h"
 #if defined(__APPLE__)
@@ -19,6 +24,7 @@
 #endif
 
 #ifdef USING_GLES2
+
 // Support OpenGL ES 3.0
 // This uses the "DYNAMIC" approach from the gles3jni NDK sample.
 #include "Common/GPU/OpenGL/gl3stub.h"
@@ -35,10 +41,10 @@
 #define GL_MAX_EXT 0x8008
 #endif
 
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__OHOS__)
 #include <EGL/egl.h>
 // Additional extensions not included in GLES2/gl2ext.h from the NDK
-
+typedef PFNGLBLITFRAMEBUFFERPROC PFNGLBLITFRAMEBUFFERNVPROC;
 typedef uint64_t EGLuint64NV;
 typedef EGLuint64NV(EGLAPIENTRYP PFNEGLGETSYSTEMTIMEFREQUENCYNVPROC) (void);
 typedef EGLuint64NV(EGLAPIENTRYP PFNEGLGETSYSTEMTIMENVPROC) (void);

@@ -12,6 +12,8 @@
  */
 
 #include "ppsspp_config.h"
+#include <GLES3/gl3.h>
+#include <GLES3/gl3platform.h>
 
 #if defined(USING_GLES2)
 
@@ -46,7 +48,6 @@ extern "C" {
  * return GL_TRUE if the OpenGL ES 3.0 was successfully initialized, GL_FALSE
  * otherwise. */
 GLboolean gl3stubInit();
-
 #if !PPSSPP_PLATFORM(IOS)
     
 /*-------------------------------------------------------------------------
