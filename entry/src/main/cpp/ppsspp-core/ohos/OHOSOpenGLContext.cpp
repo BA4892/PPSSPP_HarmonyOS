@@ -9,7 +9,50 @@
 OHOSOpenGLGraphicsContext::OHOSOpenGLGraphicsContext() {
 	SetGPUBackend(GPUBackend::OPENGL);
 }
-
+bool OHOSOpenGLGraphicsContext::initializeEgl(){
+    eglSwapBuffers(m_eglDisplay, m_eglSurface);
+}
+bool OHOSOpenGLGraphicsContext::initializeEgl(void *wnd){
+    OHNativeWindow *window = static_cast<OHNativeWindow *>(wnd);
+    m_eglWindow = static_cast<EGLNativeWindowType>(window);
+    if (nullptr == m_eglWindow) {
+        INFO_LOG(G3D, "m_eglWindow is null");
+        return false;
+    }
+    m_eglDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (EGL_TRUE != eglInitialize(m_eglDisplay, 0, 0)) {
+        INFO_LOG(G3D, "m_eglWindow failed");
+        return false;
+    }
+    EGLConfig eglConfig;
+    EGLint numConfigs;
+    EGLint configSpec[] = {
+       EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RED_SIZE, EGL_RED_SIZE_DEFAULT, EGL_GREEN_SIZE,
+       EGL_GREEN_SIZE_DEFAULT, EGL_BLUE_SIZE, EGL_BLUE_SIZE_DEFAULT, EGL_ALPHA_SIZE,
+       EGL_ALPHA_SIZE_DEFAULT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+       // End.
+       EGL_NONE};
+    const EGLint maxConfigSize = 1;
+    if (!eglChooseConfig(m_eglDisplay, configSpec, &eglConfig, maxConfigSize, &numConfigs)) {
+        return false;
+    }
+    m_eglSurface = eglCreateWindowSurface(m_eglDisplay, eglConfig, m_eglWindow, nullptr);
+    if (m_eglSurface == EGL_NO_SURFACE) {
+        INFO_LOG(G3D, "eglCreateWindowSurface failed");
+        return false;
+    }
+    const EGLint ctxAttr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    m_eglContext = eglCreateContext(m_eglDisplay, eglConfig, EGL_NO_CONTEXT, ctxAttr);
+    if (m_eglContext == EGL_NO_CONTEXT) {
+        INFO_LOG(LOG_ERROR, "eglCreateContext failed");
+        return false;
+    }
+    if (EGL_TRUE != eglMakeCurrent(m_eglDisplay, m_eglSurface, m_eglSurface, m_eglContext)) {
+        INFO_LOG(LOG_ERROR, "eglMakeCurrent failed");
+        return false;
+    }
+    return true;
+}
 bool OHOSOpenGLGraphicsContext::InitFromRenderThread(void *wnd, int desiredBackbufferSizeX, int desiredBackbufferSizeY, int backbufferFormat, int androidVersion) {
 	INFO_LOG(G3D, "OHOSOpenGLGraphicsContext::InitFromRenderThread");
 	if (!CheckGLExtensions()) {
