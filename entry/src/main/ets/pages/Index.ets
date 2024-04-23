@@ -5,19 +5,22 @@ import testNapi from 'libentry.so'
 @Component
 struct Index {
   @State message: string = 'Hello World'
-
+  xComponentContext?: object = undefined;
   build() {
-    Row() {
-      Column() {
-        Text(this.message)
-          .fontSize(50)
-          .fontWeight(FontWeight.Bold)
-          .onClick(() => {
-            hilog.info(0x0000, 'testTag', 'Test NAPI 2 + 3 = %{public}d', testNapi.add(2, 3));
-          })
-      }
-      .width('100%')
+    Stack({ alignContent: Alignment.TopStart }){
+      XComponent({ id: 'xcomponentId1', type: 'surface', libraryname: 'entry' })
+        .onLoad((context: object) => {
+          this.xComponentContext = context
+        })
+        .onDestroy(() => {
+          console.log("onDestroy");
+        }).borderWidth(0).height("100%").width('100%')
+      Text(this.message)
+        .fontSize(50)
+        .fontWeight(FontWeight.Bold)
+        .onClick(() => {
+          hilog.info(0x0000, 'testTag', 'Test NAPI 2 + 3 = %{public}d', testNapi.add(2, 3));
+        })
     }
-    .height('100%')
   }
 }
