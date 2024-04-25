@@ -36,7 +36,6 @@ enum {
 	VULKAN_VENDOR_QUALCOMM = 0x00005143,
 	VULKAN_VENDOR_IMGTEC = 0x00001010,  // PowerVR
 	VULKAN_VENDOR_APPLE = 0x0000106b,  // Apple through MoltenVK
-	VULKAN_VENDOR_MESA = 0x00010005, // lavapipe
 };
 
 VK_DEFINE_HANDLE(VmaAllocator);
@@ -50,9 +49,6 @@ enum WindowSystem {
 	WINDOWSYSTEM_WIN32,
 #endif
 #ifdef __ANDROID__
-	WINDOWSYSTEM_ANDROID,
-#endif
-#ifdef __OHOS__
 	WINDOWSYSTEM_ANDROID,
 #endif
 #ifdef VK_USE_PLATFORM_METAL_EXT
@@ -78,7 +74,6 @@ struct VulkanPhysicalDeviceInfo {
 };
 
 class VulkanProfiler;
-class VulkanContext;
 
 // Extremely rough split of capabilities.
 enum class PerfClass {
@@ -98,11 +93,11 @@ class VulkanDeleteList {
 	};
 
 	struct Callback {
-		explicit Callback(void(*f)(VulkanContext *vulkan, void *userdata), void *u)
+		explicit Callback(void(*f)(void *userdata), void *u)
 			: func(f), userdata(u) {
 		}
 
-		void (*func)(VulkanContext *vulkan, void *userdata);
+		void(*func)(void *userdata);
 		void *userdata;
 	};
 
@@ -122,8 +117,7 @@ public:
 	void QueueDeleteFramebuffer(VkFramebuffer &framebuffer) { _dbg_assert_(framebuffer != VK_NULL_HANDLE); framebuffers_.push_back(framebuffer); framebuffer = VK_NULL_HANDLE; }
 	void QueueDeletePipelineLayout(VkPipelineLayout &pipelineLayout) { _dbg_assert_(pipelineLayout != VK_NULL_HANDLE); pipelineLayouts_.push_back(pipelineLayout); pipelineLayout = VK_NULL_HANDLE; }
 	void QueueDeleteDescriptorSetLayout(VkDescriptorSetLayout &descSetLayout) { _dbg_assert_(descSetLayout != VK_NULL_HANDLE); descSetLayouts_.push_back(descSetLayout); descSetLayout = VK_NULL_HANDLE; }
-	void QueueDeleteQueryPool(VkQueryPool &queryPool) { _dbg_assert_(queryPool != VK_NULL_HANDLE); queryPools_.push_back(queryPool); queryPool = VK_NULL_HANDLE; }
-	void QueueCallback(void (*func)(VulkanContext *vulkan, void *userdata), void *userdata) { callbacks_.push_back(Callback(func, userdata)); }
+	void QueueCallback(void(*func)(void *userdata), void *userdata) { callbacks_.push_back(Callback(func, userdata)); }
 
 	void QueueDeleteBufferAllocation(VkBuffer &buffer, VmaAllocation &alloc) { 
 		_dbg_assert_(buffer != VK_NULL_HANDLE); 
@@ -139,11 +133,7 @@ public:
 	}
 
 	void Take(VulkanDeleteList &del);
-	void PerformDeletes(VulkanContext *vulkan, VmaAllocator allocator);
-
-	int GetLastDeleteCount() const {
-		return deleteCount_;
-	}
+	void PerformDeletes(VkDevice device, VmaAllocator allocator);
 
 private:
 	std::vector<VkCommandPool> cmdPools_;
@@ -162,9 +152,7 @@ private:
 	std::vector<VkFramebuffer> framebuffers_;
 	std::vector<VkPipelineLayout> pipelineLayouts_;
 	std::vector<VkDescriptorSetLayout> descSetLayouts_;
-	std::vector<VkQueryPool> queryPools_;
 	std::vector<Callback> callbacks_;
-	int deleteCount_ = 0;
 };
 
 // VulkanContext manages the device and swapchain, and deferred deletion of objects.
@@ -183,7 +171,7 @@ public:
 	void DestroyInstance();
 
 	int GetBestPhysicalDevice();
-	int GetPhysicalDeviceByName(const std::string &name);
+	int GetPhysicalDeviceByName(std::string name);
 	void ChooseDevice(int physical_device);
 	bool EnableInstanceExtension(const char *extension);
 	bool EnableDeviceExtension(const char *extension);
@@ -231,8 +219,7 @@ public:
 	// Simple workaround for the casting warning.
 	template <class T>
 	void SetDebugName(T handle, VkObjectType type, const char *name) {
-		if (extensionsLookup_.EXT_debug_utils && handle != VK_NULL_HANDLE) {
-			_dbg_assert_(handle != VK_NULL_HANDLE);
+		if (extensionsLookup_.EXT_debug_utils) {
 			SetDebugNameImpl((uint64_t)handle, type, name);
 		}
 	}
@@ -273,8 +260,6 @@ public:
 	struct AllPhysicalDeviceFeatures {
 		VkPhysicalDeviceFeatures standard;
 		VkPhysicalDeviceMultiviewFeatures multiview;
-		VkPhysicalDevicePresentWaitFeaturesKHR presentWait;
-		VkPhysicalDevicePresentIdFeaturesKHR presentId;
 	};
 
 	const PhysicalDeviceProps &GetPhysicalDeviceProperties(int i = -1) const {
@@ -300,13 +285,6 @@ public:
 		return device_extensions_enabled_;
 	}
 
-	const std::vector<VkExtensionProperties> &GetInstanceExtensionsAvailable() const {
-		return instance_extension_properties_;
-	}
-	const std::vector<const char *> &GetInstanceExtensionsEnabled() const {
-		return instance_extensions_enabled_;
-	}
-
 	const VkPhysicalDeviceMemoryProperties &GetMemoryProperties() const {
 		return memory_properties_;
 	}
@@ -320,21 +298,11 @@ public:
 	const VulkanPhysicalDeviceInfo &GetDeviceInfo() const { return deviceInfo_; }
 	const VkSurfaceCapabilitiesKHR &GetSurfaceCapabilities() const { return surfCapabilities_; }
 
-	bool IsInstanceExtensionAvailable(const char *extensionName) const {
-		for (const auto &iter : instance_extension_properties_) {
-			if (!strcmp(extensionName, iter.extensionName))
+	bool IsInstanceExtensionAvailable(const char *name) const {
+		for (auto &iter : instance_extension_properties_) {
+			if (!strcmp(name, iter.extensionName))
 				return true;
 		}
-
-		// Also search through the layers, one of them might carry the extension (especially DEBUG_utils)
-		for (const auto &iter : instance_layer_properties_) {
-			for (const auto &ext : iter.extensions) {
-				if (!strcmp(extensionName, ext.extensionName)) {
-					return true;
-				}
-			}
-		}
-
 		return false;
 	}
 
@@ -347,7 +315,6 @@ public:
 	}
 
 	int GetInflightFrames() const {
-		// out of MAX_INFLIGHT_FRAMES.
 		return inflightFrames_;
 	}
 	// Don't call while a frame is in progress.
@@ -392,18 +359,6 @@ public:
 		return surfFormats_;
 	}
 
-	VkPresentModeKHR GetPresentMode() const {
-		return presentMode_;
-	}
-
-	std::vector<VkPresentModeKHR> GetAvailablePresentModes() const {
-		return availablePresentModes_;
-	}
-
-	int GetLastDeleteCount() const {
-		return frame_[curFrame_].deleteList.GetLastDeleteCount();
-	}
-
 private:
 	bool ChooseQueue();
 
@@ -420,11 +375,10 @@ private:
 	bool CheckLayers(const std::vector<LayerProperties> &layer_props, const std::vector<const char *> &layer_names) const;
 
 	WindowSystem winsys_;
-
 	// Don't use the real types here to avoid having to include platform-specific stuff
 	// that we really don't want in everything that uses VulkanContext.
-	void *winsysData1_ = nullptr;
-	void *winsysData2_ = nullptr;
+	void *winsysData1_;
+	void *winsysData2_;
 	std::function<VkExtent2D()> cbGetDrawSize_;
 
 	VkInstance instance_ = VK_NULL_HANDLE;
@@ -491,9 +445,6 @@ private:
 	VkSurfaceCapabilitiesKHR surfCapabilities_{};
 	std::vector<VkSurfaceFormatKHR> surfFormats_{};
 
-	VkPresentModeKHR presentMode_;
-	std::vector<VkPresentModeKHR> availablePresentModes_;
-
 	std::vector<VkCommandBuffer> cmdQueue_;
 
 	VmaAllocator allocator_ = VK_NULL_HANDLE;
@@ -519,7 +470,6 @@ bool GLSLtoSPV(const VkShaderStageFlagBits shader_type, const char *sourceCode, 
 
 const char *VulkanColorSpaceToString(VkColorSpaceKHR colorSpace);
 const char *VulkanFormatToString(VkFormat format);
-const char *VulkanPresentModeToString(VkPresentModeKHR presentMode);
 
 std::string FormatDriverVersion(const VkPhysicalDeviceProperties &props);
 

@@ -7,15 +7,6 @@ class VulkanDeviceAllocator;
 
 VK_DEFINE_HANDLE(VmaAllocation);
 
-class VulkanBarrierBatch;
-
-struct TextureCopyBatch {
-	std::vector<VkBufferImageCopy> copies;
-	VkBuffer buffer = VK_NULL_HANDLE;
-	void reserve(size_t mips) { copies.reserve(mips); }
-	bool empty() const { return copies.empty(); }
-};
-
 // Wrapper around what you need to use a texture.
 // ALWAYS use an allocator when calling CreateDirect.
 class VulkanTexture {
@@ -32,16 +23,10 @@ public:
 	void ClearMip(VkCommandBuffer cmd, int mip, uint32_t value);
 
 	// Can also be used to copy individual levels of a 3D texture.
-	// If possible, will just add to the batch instead of submitting a copy.
-	void CopyBufferToMipLevel(VkCommandBuffer cmd, TextureCopyBatch *copyBatch, int mip, int mipWidth, int mipHeight, int depthLayer, VkBuffer buffer, uint32_t offset, size_t rowLength);  // rowLength is in pixels
-	void FinishCopyBatch(VkCommandBuffer cmd, TextureCopyBatch *copyBatch);
+	void UploadMip(VkCommandBuffer cmd, int mip, int mipWidth, int mipHeight, int depthLayer, VkBuffer buffer, uint32_t offset, size_t rowLength);  // rowLength is in pixels
 
 	void GenerateMips(VkCommandBuffer cmd, int firstMipToGenerate, bool fromCompute);
 	void EndCreate(VkCommandBuffer cmd, bool vertexTexture, VkPipelineStageFlags prevStage, VkImageLayout layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-
-	// For updating levels after creation. Careful with the timelines!
-	void PrepareForTransferDst(VkCommandBuffer cmd, int levels);
-	void RestoreAfterTransferDst(int levels, VulkanBarrierBatch *barriers);
 
 	// When loading mips from compute shaders, you need to pass VK_IMAGE_LAYOUT_GENERAL to the above function.
 	// In addition, ignore UploadMip and GenerateMip, and instead use GetViewForMip. Make sure to delete the returned views when used.

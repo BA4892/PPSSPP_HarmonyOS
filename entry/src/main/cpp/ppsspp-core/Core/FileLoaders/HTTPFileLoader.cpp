@@ -117,7 +117,7 @@ void HTTPFileLoader::Prepare() {
 
 int HTTPFileLoader::SendHEAD(const Url &url, std::vector<std::string> &responseHeaders) {
 	if (!url.Valid()) {
-		ERROR_LOG(LOADER, "HTTP request failed, invalid URL: '%s'", url.ToString().c_str());
+		ERROR_LOG(LOADER, "HTTP request failed, invalid URL");
 		latestError_ = "Invalid URL";
 		return -400;
 	}
@@ -128,12 +128,10 @@ int HTTPFileLoader::SendHEAD(const Url &url, std::vector<std::string> &responseH
 		return -400;
 	}
 
-	double timeout = 20.0;
-
-	client_.SetDataTimeout(timeout);
-	Connect(10.0);
+	client_.SetDataTimeout(20.0);
+	Connect();
 	if (!connected_) {
-		ERROR_LOG(LOADER, "HTTP request failed, failed to connect: %s port %d (resource: '%s')", url.Host().c_str(), url.Port(), url.Resource().c_str());
+		ERROR_LOG(LOADER, "HTTP request failed, failed to connect: %s port %d", url.Host().c_str(), url.Port());
 		latestError_ = "Could not connect (refused to connect)";
 		return -400;
 	}
@@ -188,7 +186,7 @@ size_t HTTPFileLoader::ReadAt(s64 absolutePos, size_t bytes, void *data, Flags f
 		return 0;
 	}
 
-	Connect(10.0);
+	Connect();
 	if (!connected_) {
 		return 0;
 	}
@@ -260,9 +258,10 @@ size_t HTTPFileLoader::ReadAt(s64 absolutePos, size_t bytes, void *data, Flags f
 	return readBytes;
 }
 
-void HTTPFileLoader::Connect(double timeout) {
+void HTTPFileLoader::Connect() {
 	if (!connected_) {
 		cancel_ = false;
-		connected_ = client_.Connect(3, timeout, &cancel_);
+		// Latency is important here, so reduce the timeout.
+		connected_ = client_.Connect(3, 10.0, &cancel_);
 	}
 }

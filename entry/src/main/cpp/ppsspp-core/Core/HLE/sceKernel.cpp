@@ -17,8 +17,6 @@
 
 #include "Common/Serialize/SerializeFuncs.h"
 #include "Common/LogManager.h"
-#include "Common/System/OSD.h"
-
 #include "Core/Core.h"
 #include "Core/Config.h"
 #include "Core/CwCheat.h"
@@ -61,6 +59,7 @@
 #include "sceKernelMutex.h"
 #include "sceKernelMbx.h"
 #include "sceKernelMsgPipe.h"
+#include "sceKernelInterrupt.h"
 #include "sceKernelSemaphore.h"
 #include "sceKernelEventFlag.h"
 #include "sceKernelVTimer.h"
@@ -87,7 +86,8 @@
 #include "sceDmac.h"
 #include "sceMp4.h"
 #include "sceOpenPSID.h"
-#include "Core/Util/PPGeDraw.h"
+
+#include "../Util/PPGeDraw.h"
 
 /*
 17: [MIPS32 R4K 00000000 ]: Loader: Type: 1 Vaddr: 00000000 Filesz: 2856816 Memsz: 2856816 
@@ -307,7 +307,8 @@ bool __KernelIsRunning() {
 }
 
 std::string __KernelStateSummary() {
-	return __KernelThreadingSummary();
+	std::string threadSummary = __KernelThreadingSummary();
+	return StringFromFormat("%s", threadSummary.c_str());
 }
 
 
@@ -316,8 +317,6 @@ void sceKernelExitGame()
 	INFO_LOG(SCEKERNEL, "sceKernelExitGame");
 	__KernelSwitchOffThread("game exited");
 	Core_Stop();
-
-	g_OSD.Show(OSDType::MESSAGE_INFO, "sceKernelExitGame()");
 }
 
 void sceKernelExitGameWithStatus()
@@ -325,8 +324,6 @@ void sceKernelExitGameWithStatus()
 	INFO_LOG(SCEKERNEL, "sceKernelExitGameWithStatus");
 	__KernelSwitchOffThread("game exited");
 	Core_Stop();
-
-	g_OSD.Show(OSDType::MESSAGE_INFO, "sceKernelExitGameWithStatus()");
 }
 
 u32 sceKernelDevkitVersion()
@@ -528,10 +525,10 @@ void KernelObjectPool::List() {
 		if (occupied[i]) {
 			char buffer[256];
 			if (pool[i]) {
-				pool[i]->GetQuickInfo(buffer, sizeof(buffer));
-				DEBUG_LOG(SCEKERNEL, "KO %i: %s \"%s\": %s", i + handleOffset, pool[i]->GetTypeName(), pool[i]->GetName(), buffer);
+				pool[i]->GetQuickInfo(buffer, 256);
+				INFO_LOG(SCEKERNEL, "KO %i: %s \"%s\": %s", i + handleOffset, pool[i]->GetTypeName(), pool[i]->GetName(), buffer);
 			} else {
-				ERROR_LOG(SCEKERNEL, "KO %i: bad object", i + handleOffset);
+				strcpy(buffer, "WTF? Zero Pointer");
 			}
 		}
 	}
@@ -660,7 +657,6 @@ static int sceKernelReferSystemStatus(u32 statusPtr) {
 	return 0;
 }
 
-// Unused - believed to be the returned struct from sceKernelReferThreadProfiler.
 struct DebugProfilerRegs {
 	u32 enable;
 	u32 systemck;
@@ -684,19 +680,23 @@ struct DebugProfilerRegs {
 	u32 local_bus;
 };
 
-static u32 sceKernelReferThreadProfiler() {
-	// This seems to simply has no parameter:
-	// https://pspdev.github.io/pspsdk/group__ThreadMan.html#ga8fd30da51b9dc0507ac4dae04a7e4a17
-	// In testing it just returns null in around 140-150 cycles.  See issue #17623.
-	DEBUG_LOG(SCEKERNEL, "0=sceKernelReferThreadProfiler()");
-	hleEatCycles(140);
+static u32 sceKernelReferThreadProfiler(u32 statusPtr) {
+	ERROR_LOG(SCEKERNEL, "FAKE sceKernelReferThreadProfiler()");
+
+	// Can we confirm that the struct above is the right struct?
+	// If so, re-enable this code.
+	//auto regs = PSPPointer<DebugProfilerRegs>::Create(statusPtr);
+	// TODO: fill the struct.
+	//if (regs.IsValid()) {
+	//	memset((DebugProfilerRegs *)regs, 0, sizeof(DebugProfilerRegs));
+	//	regs.NotifyWrite("ThreadProfiler");
+	//}
 	return 0;
 }
 
-static int sceKernelReferGlobalProfiler() {
-	DEBUG_LOG(SCEKERNEL, "0=sceKernelReferGlobalProfiler()");
-	// See sceKernelReferThreadProfiler(), similar.
-	hleEatCycles(140);
+static int sceKernelReferGlobalProfiler(u32 statusPtr) {
+	ERROR_LOG(SCEKERNEL, "UNIMPL sceKernelReferGlobalProfiler(%08x)", statusPtr);
+	// Ignore for now
 	return 0;
 }
 
@@ -782,9 +782,9 @@ const HLEFunction ThreadManForUser[] =
 	{0XDB738F35, &WrapI_U<sceKernelGetSystemTime>,                   "sceKernelGetSystemTime",                    'i', "x"       },
 	{0X369ED59D, &WrapU_V<sceKernelGetSystemTimeLow>,                "sceKernelGetSystemTimeLow",                 'x', ""        },
 
-	{0X8218B4DD, &WrapI_V<sceKernelReferGlobalProfiler>,             "sceKernelReferGlobalProfiler",              'i', ""       },
+	{0X8218B4DD, &WrapI_U<sceKernelReferGlobalProfiler>,             "sceKernelReferGlobalProfiler",              'i', "x"       },
 	{0X627E6F3A, &WrapI_U<sceKernelReferSystemStatus>,               "sceKernelReferSystemStatus",                'i', "x"       },
-	{0X64D4540E, &WrapU_V<sceKernelReferThreadProfiler>,             "sceKernelReferThreadProfiler",              'x', ""       },
+	{0X64D4540E, &WrapU_U<sceKernelReferThreadProfiler>,             "sceKernelReferThreadProfiler",              'x', "x"       },
 
 	//Fifa Street 2 uses alarms
 	{0X6652B8CA, &WrapI_UUU<sceKernelSetAlarm>,                      "sceKernelSetAlarm",                         'i', "xxx"     },

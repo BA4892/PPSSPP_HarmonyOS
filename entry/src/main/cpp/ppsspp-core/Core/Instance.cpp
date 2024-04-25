@@ -142,7 +142,7 @@ void InitInstanceCounter() {
 		PPSSPP_ID = 1;
 		return;
 	}
-#elif PPSSPP_PLATFORM(ANDROID) || defined(__OHOS__)  || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH)
+#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH)
 	// TODO : replace shm_open & shm_unlink with ashmem or android-shmem
 #else
 	// Create shared memory object
@@ -172,20 +172,20 @@ void ShutdownInstanceCounter() {
 
 #if PPSSPP_PLATFORM(WINDOWS)
 	if (hIDMapFile) {
-        CloseHandle(hIDMapFile); // If program exited(or crashed?) or the last handle reference closed the shared memory object will be deleted.
-        hIDMapFile = nullptr;
+		CloseHandle(hIDMapFile); // If program exited(or crashed?) or the last handle reference closed the shared memory object will be deleted.
+		hIDMapFile = nullptr;
 	}
 	if (mapLock) {
-        CloseHandle(mapLock);
-        mapLock = nullptr;
+		CloseHandle(mapLock);
+		mapLock = nullptr;
 	}
-#elif PPSSPP_PLATFORM(ANDROID) || defined(__OHOS__) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH)
+#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH)
 	// Do nothing
 #else
 	if (hIDMapFile >= 0) {
 		close(hIDMapFile);
-        shm_unlink(ID_SHM_NAME); // If program exited or crashed before unlinked the shared memory object and it's contents will persist.
-        hIDMapFile = -1;
+		shm_unlink(ID_SHM_NAME);     // If program exited or crashed before unlinked the shared memory object and it's contents will persist.
+		hIDMapFile = -1;
 	}
 #endif
 }

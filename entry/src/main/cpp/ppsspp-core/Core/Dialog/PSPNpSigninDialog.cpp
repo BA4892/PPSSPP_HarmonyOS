@@ -67,7 +67,17 @@ int PSPNpSigninDialog::Init(u32 paramAddr) {
 
 	// Eat any keys pressed before the dialog inited.
 	UpdateButtons();
-	InitCommon();
+	okButtonImg = ImageID("I_CIRCLE");
+	cancelButtonImg = ImageID("I_CROSS");
+	okButtonFlag = CTRL_CIRCLE;
+	cancelButtonFlag = CTRL_CROSS;
+	if (request.common.buttonSwap == 1)
+	{
+		okButtonImg = ImageID("I_CROSS");
+		cancelButtonImg = ImageID("I_CIRCLE");
+		okButtonFlag = CTRL_CROSS;
+		cancelButtonFlag = CTRL_CIRCLE;
+	}
 
 	//npSigninResult = -1;
 	startTime = (u64)(time_now_d() * 1000000.0);
@@ -86,7 +96,7 @@ void PSPNpSigninDialog::DrawBanner() {
 
 	// TODO: Draw a hexagon icon
 	PPGeDrawImage(10, 5, 11.0f, 10.0f, 1, 10, 1, 10, 10, 10, FadedImageStyle());
-	auto di = GetI18NCategory(I18NCat::DIALOG);
+	auto di = GetI18NCategory("Dialog");
 	PPGeDrawText(di->T("Sign In"), 31, 10, textStyle);
 }
 
@@ -100,8 +110,8 @@ void PSPNpSigninDialog::DrawLogo() {
 	PPGeDrawImage(416, 22, 64.0f, 64.0f, 1, 10, 1, 10, 64, 64, FadedImageStyle());
 }
 
-void PSPNpSigninDialog::DisplayMessage(const std::string &text1, const std::string &text2a, const std::string &text2b, const std::string &text3a, const std::string &text3b, bool hasYesNo, bool hasOK) {
-	auto di = GetI18NCategory(I18NCat::DIALOG);
+void PSPNpSigninDialog::DisplayMessage(std::string text1, std::string text2a, std::string text2b, std::string text3a, std::string text3b, bool hasYesNo, bool hasOK) {
+	auto di = GetI18NCategory("Dialog");
 
 	PPGeStyle buttonStyle = FadedStyle(PPGeAlign::BOX_CENTER, FONT_SCALE);
 	PPGeStyle messageStyle = FadedStyle(PPGeAlign::BOX_HCENTER, FONT_SCALE);
@@ -234,12 +244,11 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 	}
 
 	UpdateButtons();
-	UpdateCommon();
-	auto err = GetI18NCategory(I18NCat::ERRORS);
+	auto di = GetI18NCategory("Dialog");
+	auto err = GetI18NCategory("Error");
 	u64 now = (u64)(time_now_d() * 1000000.0);
 	
 	if (request.npSigninStatus == NP_SIGNIN_STATUS_NONE) {
-		auto di = GetI18NCategory(I18NCat::DIALOG);
 		UpdateFade(animSpeed);
 		StartDraw();
 

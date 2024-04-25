@@ -42,7 +42,7 @@ void Buffer::Append(const Buffer &other) {
 void Buffer::AppendValue(int value) {
 	char buf[16];
 	// This is slow.
-	snprintf(buf, sizeof(buf), "%i", value);
+	sprintf(buf, "%i", value);
 	Append(buf);
 }
 

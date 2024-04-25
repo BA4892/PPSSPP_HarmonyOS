@@ -20,22 +20,13 @@
 #include <string>
 #include <cstring>
 
-#include "Core/Config.h"
-#include "Common/Data/Format/JSONReader.h"
 #include "Common/GPU/Vulkan/VulkanLoader.h"
 #include "Common/Log.h"
 #include "Common/System/System.h"
 #include "Common/VR/PPSSPPVR.h"
-#include "Common/File/FileUtil.h"
 
 #if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(SWITCH)
 #include <dlfcn.h>
-#endif
-
-#if PPSSPP_PLATFORM(ANDROID) && PPSSPP_ARCH(ARM64)
-#include "File/AndroidStorage.h"
-
-#include <adrenotools/driver.h>
 #endif
 
 namespace PPSSPP_VK {
@@ -204,11 +195,6 @@ PFN_vkCreateWaylandSurfaceKHR vkCreateWaylandSurfaceKHR;
 #endif
 #if defined(VK_USE_PLATFORM_DISPLAY_KHR)
 PFN_vkCreateDisplayPlaneSurfaceKHR vkCreateDisplayPlaneSurfaceKHR;
-PFN_vkGetPhysicalDeviceDisplayPropertiesKHR vkGetPhysicalDeviceDisplayPropertiesKHR;
-PFN_vkGetPhysicalDeviceDisplayPlanePropertiesKHR vkGetPhysicalDeviceDisplayPlanePropertiesKHR;
-PFN_vkGetDisplayModePropertiesKHR vkGetDisplayModePropertiesKHR;
-PFN_vkGetDisplayPlaneSupportedDisplaysKHR vkGetDisplayPlaneSupportedDisplaysKHR;
-PFN_vkGetDisplayPlaneCapabilitiesKHR vkGetDisplayPlaneCapabilitiesKHR;
 #endif
 
 PFN_vkDestroySurfaceKHR vkDestroySurfaceKHR;
@@ -232,16 +218,12 @@ PFN_vkCmdInsertDebugUtilsLabelEXT	 vkCmdInsertDebugUtilsLabelEXT;
 PFN_vkSetDebugUtilsObjectNameEXT     vkSetDebugUtilsObjectNameEXT;
 PFN_vkSetDebugUtilsObjectTagEXT      vkSetDebugUtilsObjectTagEXT;
 
-// Assorted other extensions.
+PFN_vkGetMemoryHostPointerPropertiesEXT vkGetMemoryHostPointerPropertiesEXT;
 PFN_vkGetBufferMemoryRequirements2KHR vkGetBufferMemoryRequirements2KHR;
 PFN_vkGetImageMemoryRequirements2KHR vkGetImageMemoryRequirements2KHR;
 PFN_vkGetPhysicalDeviceProperties2KHR vkGetPhysicalDeviceProperties2KHR;
 PFN_vkGetPhysicalDeviceFeatures2KHR vkGetPhysicalDeviceFeatures2KHR;
 PFN_vkCreateRenderPass2KHR vkCreateRenderPass2KHR;
-PFN_vkWaitForPresentKHR vkWaitForPresentKHR;
-PFN_vkGetPastPresentationTimingGOOGLE vkGetPastPresentationTimingGOOGLE;
-PFN_vkGetRefreshCycleDurationGOOGLE vkGetRefreshCycleDurationGOOGLE;
-
 } // namespace PPSSPP_VK
 
 using namespace PPSSPP_VK;
@@ -268,13 +250,13 @@ bool g_vulkanMayBeAvailable = false;
 
 #define LOAD_GLOBAL_FUNC_LOCAL(lib, x) (PFN_ ## x)dlsym(lib, #x);
 
-static const char * const device_name_blacklist[] = {
+static const char *device_name_blacklist[] = {
 	"NVIDIA:SHIELD Tablet K1",
 	"SDL:Horizon",
 };
 
 #ifndef _WIN32
-static const char * const so_names[] = {
+static const char *so_names[] = {
 #if PPSSPP_PLATFORM(IOS)
 	"@executable_path/Frameworks/libMoltenVK.dylib",
 #elif PPSSPP_PLATFORM(MAC)
@@ -288,7 +270,7 @@ static const char * const so_names[] = {
 };
 #endif
 
-static VulkanLibraryHandle VulkanLoadLibrary(std::string *errorString) {
+static VulkanLibraryHandle VulkanLoadLibrary(const char *logname) {
 #if PPSSPP_PLATFORM(SWITCH)
 	// Always unavailable, for now.
 	return nullptr;
@@ -298,44 +280,13 @@ static VulkanLibraryHandle VulkanLoadLibrary(std::string *errorString) {
 	return LoadLibrary(L"vulkan-1.dll");
 #else
 	void *lib = nullptr;
-
-#if PPSSPP_PLATFORM(ANDROID) && PPSSPP_ARCH(ARM64)
-	if (!g_Config.sCustomDriver.empty() && g_Config.sCustomDriver != "Default") {
-		const Path driverPath = g_Config.internalDataDirectory / "drivers" / g_Config.sCustomDriver;
-
-		json::JsonReader meta = json::JsonReader((driverPath / "meta.json").c_str());
-		if (meta.ok()) {
-			std::string driverLibName = meta.root().get("libraryName")->value.toString();
-
-			Path tempDir = g_Config.internalDataDirectory / "temp";
-			Path fileRedirectDir = g_Config.internalDataDirectory / "vk_file_redirect";
-
-			File::CreateDir(tempDir);
-			File::CreateDir(fileRedirectDir);
-
-			lib = adrenotools_open_libvulkan(
-				RTLD_NOW | RTLD_LOCAL, ADRENOTOOLS_DRIVER_FILE_REDIRECT | ADRENOTOOLS_DRIVER_CUSTOM,
-				(std::string(tempDir.c_str()) + "/").c_str(), g_nativeLibDir.c_str(),
-				(std::string(driverPath.c_str()) + "/").c_str(), driverLibName.c_str(),
-				(std::string(fileRedirectDir.c_str()) + "/").c_str(), nullptr);
-			if (!lib) {
-				ERROR_LOG(G3D, "Failed to load custom driver with AdrenoTools ('%s')", g_Config.sCustomDriver.c_str());
-			} else {
-				INFO_LOG(G3D, "Vulkan library loaded with AdrenoTools ('%s')", g_Config.sCustomDriver.c_str());
-			}
+	for (int i = 0; i < ARRAY_SIZE(so_names); i++) {
+		lib = dlopen(so_names[i], RTLD_NOW | RTLD_LOCAL);
+		if (lib) {
+			INFO_LOG(G3D, "%s: Library loaded ('%s')", logname, so_names[i]);
+			break;
 		}
 	}
-#endif
-
-	if (!lib) {
-		for (int i = 0; i < ARRAY_SIZE(so_names); i++) {
-			lib = dlopen(so_names[i], RTLD_NOW | RTLD_LOCAL);
-			if (lib) {
-				INFO_LOG(G3D, "Vulkan library loaded ('%s')", so_names[i]);
-				break;
-			}
-		}
-}
 	return lib;
 #endif
 }
@@ -354,7 +305,6 @@ static void VulkanFreeLibrary(VulkanLibraryHandle &h) {
 }
 
 void VulkanSetAvailable(bool available) {
-	INFO_LOG(G3D, "Setting Vulkan availability to true");
 	g_vulkanAvailabilityChecked = true;
 	g_vulkanMayBeAvailable = available;
 }
@@ -380,10 +330,9 @@ bool VulkanMayBeAvailable() {
 	}
 	INFO_LOG(G3D, "VulkanMayBeAvailable: Device allowed ('%s')", name.c_str());
 
-	std::string errorStr;
-	VulkanLibraryHandle lib = VulkanLoadLibrary(&errorStr);
+	VulkanLibraryHandle lib = VulkanLoadLibrary("VulkanMayBeAvailable");
 	if (!lib) {
-		INFO_LOG(G3D, "Vulkan loader: Library not available: %s", errorStr.c_str());
+		INFO_LOG(G3D, "Vulkan loader: Library not available");
 		g_vulkanAvailabilityChecked = true;
 		g_vulkanMayBeAvailable = false;
 		return false;
@@ -445,7 +394,7 @@ bool VulkanMayBeAvailable() {
 		ERROR_LOG(G3D, "Enumerating VK extensions failed (%s)", VulkanResultToString(res));
 		goto bail;
 	}
-	for (const auto &iter : instanceExts) {
+	for (auto iter : instanceExts) {
 		INFO_LOG(G3D, "VulkanMaybeAvailable: Instance extension found: %s (%08x)", iter.extensionName, iter.specVersion);
 		if (platformSurfaceExtension && !strcmp(iter.extensionName, platformSurfaceExtension)) {
 			INFO_LOG(G3D, "VulkanMayBeAvailable: Found platform surface extension '%s'", platformSurfaceExtension);
@@ -516,7 +465,6 @@ bool VulkanMayBeAvailable() {
 		case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
 		case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:
 			anyGood = true;
-			INFO_LOG(G3D, "VulkanMayBeAvailable: Eligible device found: '%s'", props.deviceName);
 			break;
 		default:
 			INFO_LOG(G3D, "VulkanMayBeAvailable: Ineligible device found and ignored: '%s'", props.deviceName);
@@ -541,16 +489,15 @@ bail:
 	}
 	if (lib) {
 		VulkanFreeLibrary(lib);
-	}
-	if (!g_vulkanMayBeAvailable) {
-		WARN_LOG(G3D, "Vulkan with working device not detected.");
+	} else {
+		ERROR_LOG(G3D, "Vulkan with working device not detected.");
 	}
 	return g_vulkanMayBeAvailable;
 }
 
-bool VulkanLoad(std::string *errorStr) {
+bool VulkanLoad() {
 	if (!vulkanLibrary) {
-		vulkanLibrary = VulkanLoadLibrary(errorStr);
+		vulkanLibrary = VulkanLoadLibrary("VulkanLoad");
 		if (!vulkanLibrary) {
 			return false;
 		}
@@ -568,8 +515,7 @@ bool VulkanLoad(std::string *errorStr) {
 		INFO_LOG(G3D, "VulkanLoad: Base functions loaded.");
 		return true;
 	} else {
-		*errorStr = "Failed to load Vulkan base functions";
-		ERROR_LOG(G3D, "VulkanLoad: %s", errorStr->c_str());
+		ERROR_LOG(G3D, "VulkanLoad: Failed to load Vulkan base functions.");
 		VulkanFreeLibrary(vulkanLibrary);
 		return false;
 	}
@@ -618,11 +564,6 @@ void VulkanLoadInstanceFunctions(VkInstance instance, const VulkanExtensions &en
 #endif
 #if defined(VK_USE_PLATFORM_DISPLAY_KHR)
 	LOAD_INSTANCE_FUNC(instance, vkCreateDisplayPlaneSurfaceKHR);
-	LOAD_INSTANCE_FUNC(instance, vkGetPhysicalDeviceDisplayPropertiesKHR);
-	LOAD_INSTANCE_FUNC(instance, vkGetPhysicalDeviceDisplayPlanePropertiesKHR);
-	LOAD_INSTANCE_FUNC(instance, vkGetDisplayModePropertiesKHR);
-	LOAD_INSTANCE_FUNC(instance, vkGetDisplayPlaneSupportedDisplaysKHR);
-	LOAD_INSTANCE_FUNC(instance, vkGetDisplayPlaneCapabilitiesKHR);
 #endif
 
 	LOAD_INSTANCE_FUNC(instance, vkDestroySurfaceKHR);
@@ -773,12 +714,8 @@ void VulkanLoadDeviceFunctions(VkDevice device, const VulkanExtensions &enabledE
 	LOAD_DEVICE_FUNC(device, vkCmdEndRenderPass);
 	LOAD_DEVICE_FUNC(device, vkCmdExecuteCommands);
 
-	if (enabledExtensions.KHR_present_wait) {
-		LOAD_DEVICE_FUNC(device, vkWaitForPresentKHR);
-	}
-	if (enabledExtensions.GOOGLE_display_timing) {
-		LOAD_DEVICE_FUNC(device, vkGetPastPresentationTimingGOOGLE);
-		LOAD_DEVICE_FUNC(device, vkGetRefreshCycleDurationGOOGLE);
+	if (enabledExtensions.EXT_external_memory_host) {
+		LOAD_DEVICE_FUNC(device, vkGetMemoryHostPointerPropertiesEXT);
 	}
 	if (enabledExtensions.KHR_dedicated_allocation) {
 		LOAD_DEVICE_FUNC(device, vkGetBufferMemoryRequirements2KHR);

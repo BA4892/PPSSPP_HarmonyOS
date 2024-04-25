@@ -16,7 +16,6 @@
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
 #include "Common/Serialize/SerializeFuncs.h"
-#include "Common/Math/CrossSIMD.h"
 #include "Core/Config.h"
 #include "Core/Debugger/MemBlockInfo.h"
 #include "Core/HW/MediaEngine.h"
@@ -29,18 +28,6 @@
 #include "Core/HW/SimpleAudioDec.h"
 
 #include <algorithm>
-
-#ifdef _M_SSE
-#include <emmintrin.h>
-#endif
-
-#if PPSSPP_ARCH(ARM_NEON)
-#if defined(_MSC_VER) && PPSSPP_ARCH(ARM64)
-#include <arm64_neon.h>
-#else
-#include <arm_neon.h>
-#endif
-#endif
 
 #ifdef USE_FFMPEG
 
@@ -55,11 +42,6 @@ extern "C" {
 #endif // USE_FFMPEG
 
 #ifdef USE_FFMPEG
-
-#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(59, 16, 100)
-#define AVCodec const AVCodec
-#endif
-
 static AVPixelFormat getSwsFormat(int pspFormat)
 {
 	switch (pspFormat)
@@ -135,9 +117,38 @@ static int getPixelFormatBytes(int pspFormat)
 	}
 }
 
-MediaEngine::MediaEngine() {
-	m_bufSize = 0x2000;
+MediaEngine::MediaEngine(): m_pdata(0) {
+#ifdef USE_FFMPEG
+	m_pFormatCtx = 0;
+	m_pCodecCtxs.clear();
+	m_pFrame = 0;
+	m_pFrameRGB = 0;
+	m_pIOContext = 0;
+	m_sws_ctx = 0;
+#endif
+	m_sws_fmt = 0;
+	m_buffer = 0;
 
+	m_videoStream = -1;
+	m_audioStream = -1;
+
+	m_expectedVideoStreams = 0;
+
+	m_desWidth = 0;
+	m_desHeight = 0;
+	m_decodingsize = 0;
+	m_bufSize = 0x2000;
+	m_pdata = 0;
+	m_demux = 0;
+	m_audioContext = 0;
+	m_audiopts = 0;
+
+	m_firstTimeStamp = 0;
+	m_lastTimeStamp = 0;
+	m_isVideoEnd = false;
+
+	m_ringbuffersize = 0;
+	m_mpegheaderReadPos = 0;
 	m_mpegheaderSize = sizeof(m_mpegheader);
 	m_audioType = PSP_CODEC_AT3PLUS; // in movie, we use only AT3+ audio
 }
@@ -152,8 +163,8 @@ void MediaEngine::closeMedia() {
 		delete m_pdata;
 	if (m_demux)
 		delete m_demux;
-	m_pdata = nullptr;
-	m_demux = nullptr;
+	m_pdata = 0;
+	m_demux = 0;
 	AudioClose(&m_audioContext);
 	m_isVideoEnd = false;
 }
@@ -185,12 +196,12 @@ void MediaEngine::DoState(PointerWrap &p) {
 
 	Do(p, m_ringbuffersize);
 
-	u32 hasloadStream = m_pdata != nullptr;
+	u32 hasloadStream = m_pdata != NULL;
 	Do(p, hasloadStream);
 	if (hasloadStream && p.mode == p.MODE_READ)
 		reloadStream();
 #ifdef USE_FFMPEG
-	u32 hasopencontext = m_pFormatCtx != nullptr;
+	u32 hasopencontext = m_pFormatCtx != NULL;
 #else
 	u32 hasopencontext = false;
 #endif
@@ -227,7 +238,7 @@ void MediaEngine::DoState(PointerWrap &p) {
 	}
 }
 
-int MediaEngine::MpegReadbuffer(void *opaque, uint8_t *buf, int buf_size) {
+static int MpegReadbuffer(void *opaque, uint8_t *buf, int buf_size) {
 	MediaEngine *mpeg = (MediaEngine *)opaque;
 
 	int size = buf_size;
@@ -369,18 +380,13 @@ void MediaEngine::closeContext()
 #endif
 	}
 	m_pCodecCtxs.clear();
-	// These are streams allocated from avformat_new_stream.
-	for (auto it : m_codecsToClose) {
-		avcodec_close(it);
-	}
-	m_codecsToClose.clear();
 	if (m_pFormatCtx)
 		avformat_close_input(&m_pFormatCtx);
 	sws_freeContext(m_sws_ctx);
-	m_sws_ctx = nullptr;
-	m_pIOContext = nullptr;
+	m_sws_ctx = NULL;
+	m_pIOContext = 0;
 #endif
-	m_buffer = nullptr;
+	m_buffer = 0;
 }
 
 bool MediaEngine::loadStream(const u8 *buffer, int readSize, int RingbufferSize)
@@ -412,7 +418,7 @@ bool MediaEngine::addVideoStream(int streamNum, int streamId) {
 		// no need to add an existing stream.
 		if ((u32)streamNum < m_pFormatCtx->nb_streams)
 			return true;
-		AVCodec *h264_codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+		const AVCodec *h264_codec = avcodec_find_decoder(AV_CODEC_ID_H264);
 		if (!h264_codec)
 			return false;
 		AVStream *stream = avformat_new_stream(m_pFormatCtx, h264_codec);
@@ -427,20 +433,12 @@ bool MediaEngine::addVideoStream(int streamNum, int streamId) {
 			stream->codecpar->codec_id = AV_CODEC_ID_H264;
 #else
 			stream->request_probe = 0;
-			stream->need_parsing = AVSTREAM_PARSE_FULL;
 #endif
+			stream->need_parsing = AVSTREAM_PARSE_FULL;
 			// We could set the width here, but we don't need to.
 			if (streamNum >= m_expectedVideoStreams) {
 				++m_expectedVideoStreams;
 			}
-
-#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(59, 16, 100)
-			AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
-			AVCodecContext *codecCtx = avcodec_alloc_context3(codec);
-#else
-			AVCodecContext *codecCtx = stream->codec;
-#endif
-			m_codecsToClose.push_back(codecCtx);
 			return true;
 		}
 	}
@@ -588,7 +586,7 @@ bool MediaEngine::setVideoDim(int width, int height)
 	}
 
 	sws_freeContext(m_sws_ctx);
-	m_sws_ctx = nullptr;
+	m_sws_ctx = NULL;
 	m_sws_fmt = -1;
 
 	if (m_desWidth == 0 || m_desHeight == 0) {
@@ -768,35 +766,9 @@ inline void writeVideoLineRGBA(void *destp, const void *srcp, int width) {
 	u32_le *dest = (u32_le *)destp;
 	const u32_le *src = (u32_le *)srcp;
 
-	int count = width;
-
-#if PPSSPP_ARCH(SSE2)
-	__m128i mask = _mm_set1_epi32(0x00FFFFFF);
-	while (count >= 8) {
-		__m128i pixels1 = _mm_and_si128(_mm_loadu_si128((const __m128i *)src), mask);
-		__m128i pixels2 = _mm_and_si128(_mm_loadu_si128((const __m128i *)src + 1), mask);
-		_mm_storeu_si128((__m128i *)dest, pixels1);
-		_mm_storeu_si128((__m128i *)dest + 1, pixels2);
-		src += 8;
-		dest += 8;
-		count -= 8;
-	}
-#elif PPSSPP_ARCH(ARM_NEON)
-	uint32x4_t mask = vdupq_n_u32(0x00FFFFFF);
-	while (count >= 8) {
-		uint32x4_t pixels1 = vandq_u32(vld1q_u32(src), mask);
-		uint32x4_t pixels2 = vandq_u32(vld1q_u32(src + 4), mask);
-		vst1q_u32(dest, pixels1);
-		vst1q_u32(dest + 4, pixels2);
-		src += 8;
-		dest += 8;
-		count -= 8;
-	}
-#endif
-	const u32 mask32 = 0x00FFFFFF;
-	DO_NOT_VECTORIZE_LOOP
-	while (count--) {
-		*dest++ = *src++ & mask32;
+	const u32 mask = 0x00FFFFFF;
+	for (int i = 0; i < width; ++i) {
+		dest[i] = src[i] & mask;
 	}
 }
 
@@ -827,6 +799,24 @@ inline void writeVideoLineABGR4444(void *destp, const void *srcp, int width) {
 }
 
 int MediaEngine::writeVideoImage(u32 bufferPtr, int frameWidth, int videoPixelMode) {
+	if (!Memory::IsValidAddress(bufferPtr) || frameWidth > 2048) {
+		// Clearly invalid values.  Let's just not.
+		ERROR_LOG_REPORT(ME, "Ignoring invalid video decode address %08x/%x", bufferPtr, frameWidth);
+		return 0;
+	}
+
+	u8 *buffer = Memory::GetPointerWrite(bufferPtr);
+
+#ifdef USE_FFMPEG
+	if (!m_pFrame || !m_pFrameRGB)
+		return 0;
+
+	// lock the image size
+	int height = m_desHeight;
+	int width = m_desWidth;
+	u8 *imgbuf = buffer;
+	const u8 *data = m_pFrameRGB->data[0];
+
 	int videoLineSize = 0;
 	switch (videoPixelMode) {
 	case GE_CMODE_32BIT_ABGR8888:
@@ -839,25 +829,7 @@ int MediaEngine::writeVideoImage(u32 bufferPtr, int frameWidth, int videoPixelMo
 		break;
 	}
 
-	int videoImageSize = videoLineSize * m_desHeight;
-
-	if (!Memory::IsValidRange(bufferPtr, videoImageSize) || frameWidth > 2048) {
-		// Clearly invalid values.  Let's just not.
-		ERROR_LOG_REPORT(ME, "Ignoring invalid video decode address %08x/%x", bufferPtr, frameWidth);
-		return 0;
-	}
-
-	u8 *buffer = Memory::GetPointerWriteUnchecked(bufferPtr);
-
-#ifdef USE_FFMPEG
-	if (!m_pFrame || !m_pFrameRGB)
-		return 0;
-
-	// lock the image size
-	int height = m_desHeight;
-	int width = m_desWidth;
-	u8 *imgbuf = buffer;
-	const u8 *data = m_pFrameRGB->data[0];
+	int videoImageSize = videoLineSize * height;
 
 	bool swizzle = Memory::IsVRAMAddress(bufferPtr) && (bufferPtr & 0x00200000) == 0x00200000;
 	if (swizzle) {
@@ -917,6 +889,22 @@ int MediaEngine::writeVideoImage(u32 bufferPtr, int frameWidth, int videoPixelMo
 
 int MediaEngine::writeVideoImageWithRange(u32 bufferPtr, int frameWidth, int videoPixelMode,
 	                             int xpos, int ypos, int width, int height) {
+	if (!Memory::IsValidAddress(bufferPtr) || frameWidth > 2048) {
+		// Clearly invalid values.  Let's just not.
+		ERROR_LOG_REPORT(ME, "Ignoring invalid video decode address %08x/%x", bufferPtr, frameWidth);
+		return 0;
+	}
+
+	u8 *buffer = Memory::GetPointerWrite(bufferPtr);
+
+#ifdef USE_FFMPEG
+	if (!m_pFrame || !m_pFrameRGB)
+		return 0;
+
+	// lock the image size
+	u8 *imgbuf = buffer;
+	const u8 *data = m_pFrameRGB->data[0];
+
 	int videoLineSize = 0;
 	switch (videoPixelMode) {
 	case GE_CMODE_32BIT_ABGR8888:
@@ -928,24 +916,8 @@ int MediaEngine::writeVideoImageWithRange(u32 bufferPtr, int frameWidth, int vid
 		videoLineSize = frameWidth * sizeof(u16);
 		break;
 	}
+
 	int videoImageSize = videoLineSize * height;
-
-	if (!Memory::IsValidRange(bufferPtr, videoImageSize) || frameWidth > 2048) {
-		// Clearly invalid values.  Let's just not.
-		ERROR_LOG_REPORT(ME, "Ignoring invalid video decode address %08x/%x", bufferPtr, frameWidth);
-		return 0;
-	}
-
-	u8 *buffer = Memory::GetPointerWriteUnchecked(bufferPtr);
-
-#ifdef USE_FFMPEG
-	if (!m_pFrame || !m_pFrameRGB)
-		return 0;
-
-	// lock the image size
-	u8 *imgbuf = buffer;
-	const u8 *data = m_pFrameRGB->data[0];
-
 	bool swizzle = Memory::IsVRAMAddress(bufferPtr) && (bufferPtr & 0x00200000) == 0x00200000;
 	if (swizzle) {
 		imgbuf = new u8[videoImageSize];
@@ -1020,7 +992,7 @@ u8 *MediaEngine::getFrameImage() {
 #ifdef USE_FFMPEG
 	return m_pFrameRGB->data[0];
 #else
-	return nullptr;
+	return NULL;
 #endif
 }
 
@@ -1056,15 +1028,16 @@ int MediaEngine::getNextAudioFrame(u8 **buf, int *headerCode1, int *headerCode2)
 }
 
 int MediaEngine::getAudioSamples(u32 bufferPtr) {
-	u8 *buffer = Memory::GetPointerWriteRange(bufferPtr, 8192);
-	if (buffer == nullptr) {
+	if (!Memory::IsValidAddress(bufferPtr)) {
 		ERROR_LOG_REPORT(ME, "Ignoring bad audio decode address %08x during video playback", bufferPtr);
 	}
+
+	u8 *buffer = Memory::GetPointerWrite(bufferPtr);
 	if (!m_demux) {
 		return 0;
 	}
 
-	u8 *audioFrame = nullptr;
+	u8 *audioFrame = 0;
 	int headerCode1, headerCode2;
 	int frameSize = getNextAudioFrame(&audioFrame, &headerCode1, &headerCode2);
 	if (frameSize == 0) {

@@ -125,10 +125,10 @@ private:
 		}
 	};
 
-	DenseHashMap<size_t, SingleFunc> cache_;
+	DenseHashMap<size_t, SingleFunc, nullptr> cache_;
 	std::unordered_map<PixelFuncID, const u8 *> addresses_;
 	std::unordered_set<PixelFuncID> compileQueue_;
-	static int clearGen_;
+	int clearGen_ = 0;
 	static thread_local LastCache lastSingle_;
 
 	const u8 *constBlendHalf_11_4s_ = nullptr;

@@ -60,7 +60,7 @@ const char* safe_string(const char* s) {
 	return s ? s : "(null)";
 }
 
-long parseHexLong(const std::string &s) {
+long parseHexLong(std::string s) {
 	long value = 0;
 
 	if (s.substr(0,2) == "0x") {
@@ -239,15 +239,18 @@ std::string StringFromFormat(const char* format, ...)
 	return temp;
 }
 
-std::string StringFromInt(int value) {
+std::string StringFromInt(int value)
+{
 	char temp[16];
-	snprintf(temp, sizeof(temp), "%d", value);
+	sprintf(temp, "%i", value);
 	return temp;
 }
 
 // Turns "  hej " into "hej". Also handles tabs.
-std::string StripSpaces(const std::string &str) {
+std::string StripSpaces(const std::string &str)
+{
 	const size_t s = str.find_first_not_of(" \t\r\n");
+
 	if (str.npos != s)
 		return str.substr(s, str.find_last_not_of(" \t\r\n") - s + 1);
 	else
@@ -265,27 +268,8 @@ std::string StripQuotes(const std::string& s)
 		return s;
 }
 
-// Turns "  hej " into "hej". Also handles tabs.
-std::string_view StripSpaces(std::string_view str) {
-	const size_t s = str.find_first_not_of(" \t\r\n");
-	if (str.npos != s)
-		return str.substr(s, str.find_last_not_of(" \t\r\n") - s + 1);
-	else
-		return "";
-}
-
-// "\"hello\"" is turned to "hello"
-// This one assumes that the string has already been space stripped in both
-// ends, as done by StripSpaces above, for example.
-std::string_view StripQuotes(std::string_view s) {
-	if (s.size() && '\"' == s[0] && '\"' == *s.rbegin())
-		return s.substr(1, s.size() - 2);
-	else
-		return s;
-}
-
-// NOTE: str must live at least as long as all uses of output.
-void SplitString(std::string_view str, const char delim, std::vector<std::string_view> &output) {
+void SplitString(const std::string& str, const char delim, std::vector<std::string>& output)
+{
 	size_t next = 0;
 	for (size_t pos = 0, len = str.length(); pos < len; ++pos) {
 		if (str[pos] == delim) {
@@ -297,23 +281,6 @@ void SplitString(std::string_view str, const char delim, std::vector<std::string
 
 	if (next == 0) {
 		output.push_back(str);
-	} else if (next < str.length()) {
-		output.emplace_back(str.substr(next));
-	}
-}
-
-void SplitString(std::string_view str, const char delim, std::vector<std::string> &output) {
-	size_t next = 0;
-	for (size_t pos = 0, len = str.length(); pos < len; ++pos) {
-		if (str[pos] == delim) {
-			output.emplace_back(str.substr(next, pos - next));
-			// Skip the delimiter itself.
-			next = pos + 1;
-		}
-	}
-
-	if (next == 0) {
-		output.emplace_back(str);
 	} else if (next < str.length()) {
 		output.emplace_back(str.substr(next));
 	}
@@ -338,7 +305,8 @@ static std::string ApplyHtmlEscapes(std::string str) {
 }
 
 // Meant for HTML listings and similar, so supports some HTML escapes.
-void GetQuotedStrings(const std::string& str, std::vector<std::string> &output) {
+void GetQuotedStrings(const std::string& str, std::vector<std::string>& output)
+{
 	size_t next = 0;
 	bool even = 0;
 	for (size_t pos = 0, len = str.length(); pos < len; ++pos) {
@@ -357,16 +325,15 @@ void GetQuotedStrings(const std::string& str, std::vector<std::string> &output) 
 	}
 }
 
-std::string ReplaceAll(std::string_view input, std::string_view src, std::string_view dest) {
+std::string ReplaceAll(std::string result, const std::string& src, const std::string& dest)
+{
 	size_t pos = 0;
-
-	std::string result(input);
 
 	if (src == dest)
 		return result;
 
-	// TODO: Don't mutate the input, just append stuff to the output instead.
-	while (true) {
+	while (1)
+	{
 		pos = result.find(src, pos);
 		if (pos == result.npos)
 			break;
@@ -374,92 +341,4 @@ std::string ReplaceAll(std::string_view input, std::string_view src, std::string
 		pos += dest.size();
 	}
 	return result;
-}
-
-std::string UnescapeMenuString(const char *input, char *shortcutChar) {
-	size_t len = strlen(input);
-	std::string output;
-	output.reserve(len);
-	bool escaping = false;
-	bool escapeFound = false;
-	for (size_t i = 0; i < len; i++) {
-		if (input[i] == '&') {
-			if (escaping) {
-				output.push_back(input[i]);
-				escaping = false;
-			} else {
-				escaping = true;
-			}
-		} else {
-			output.push_back(input[i]);
-			if (escaping && shortcutChar && !escapeFound) {
-				*shortcutChar = input[i];
-				escapeFound = true;
-			}
-			escaping = false;
-		}
-	}
-	return output;
-}
-
-std::string ApplySafeSubstitutions(const char *format, std::string_view string1, std::string_view string2, std::string_view string3, std::string_view string4) {
-	size_t formatLen = strlen(format);
-	std::string output;
-	output.reserve(formatLen + 20);
-	for (size_t i = 0; i < formatLen; i++) {
-		char c = format[i];
-		if (c != '%') {
-			output.push_back(c);
-			continue;
-		}
-		if (i >= formatLen - 1) {
-			break;
-		}
-		switch (format[i + 1]) {
-		case '1':
-			output += string1; i++;
-			break;
-		case '2':
-			output += string2; i++;
-			break;
-		case '3':
-			output += string3; i++;
-			break;
-		case '4':
-			output += string4; i++;
-			break;
-		}
-	}
-	return output;
-}
-
-std::string ApplySafeSubstitutions(const char *format, int i1, int i2, int i3, int i4) {
-	size_t formatLen = strlen(format);
-	std::string output;
-	output.reserve(formatLen + 20);
-	for (size_t i = 0; i < formatLen; i++) {
-		char c = format[i];
-		if (c != '%') {
-			output.push_back(c);
-			continue;
-		}
-		if (i >= formatLen - 1) {
-			break;
-		}
-		switch (format[i + 1]) {
-		case '1':
-			output += StringFromInt(i1); i++;
-			break;
-		case '2':
-			output += StringFromInt(i2); i++;
-			break;
-		case '3':
-			output += StringFromInt(i3); i++;
-			break;
-		case '4':
-			output += StringFromInt(i4); i++;
-			break;
-		}
-	}
-	return output;
 }

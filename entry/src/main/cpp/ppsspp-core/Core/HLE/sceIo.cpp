@@ -29,7 +29,6 @@
 #include "Common/Serialize/SerializeMap.h"
 #include "Common/Serialize/SerializeSet.h"
 #include "Common/StringUtils.h"
-#include "Common/System/Request.h"
 #include "Core/Core.h"
 #include "Core/Config.h"
 #include "Core/ConfigValues.h"
@@ -38,6 +37,7 @@
 #include "Core/MemMapHelpers.h"
 #include "Core/System.h"
 #include "Core/HDRemaster.h"
+#include "Core/Host.h"
 #include "Core/SaveState.h"
 #include "Core/HLE/HLE.h"
 #include "Core/HLE/HLEHelperThread.h"
@@ -71,10 +71,7 @@ extern "C" {
 // For headless screenshots.
 #include "Core/HLE/sceDisplay.h"
 // For EMULATOR_DEVCTL__GET_SCALE
-#include "System/Display.h"
-// For EMULATOR_DEVCTL__GET_AXIS/VKEY
-#include "Core/HLE/Plugins.h"
-#include "Input/KeyCodes.h"
+#include <System/Display.h>
 
 static const int ERROR_ERRNO_IO_ERROR                     = 0x80010005;
 static const int ERROR_MEMSTICK_DEVCTL_BAD_PARAMS         = 0x80220081;
@@ -224,8 +221,8 @@ public:
 	const char *GetName() override { return fullpath.c_str(); }
 	const char *GetTypeName() override { return GetStaticTypeName(); }
 	static const char *GetStaticTypeName() { return "OpenFile"; }
-	void GetQuickInfo(char *buf, int bufSize) override {
-		snprintf(buf, bufSize, "Seekpos: %08x", (u32)pspFileSystem.GetSeekPos(handle));
+	void GetQuickInfo(char *ptr, int size) override {
+		sprintf(ptr, "Seekpos: %08x", (u32)pspFileSystem.GetSeekPos(handle));
 	}
 	static u32 GetMissingErrorCode() { return SCE_KERNEL_ERROR_BADF; }
 	static int GetStaticIDType() { return PPSSPP_KERNEL_TMID_File; }
@@ -582,7 +579,6 @@ static void __IoAsyncEndCallback(SceUID threadID, SceUID prevCallbackId) {
 
 static void __IoManagerThread() {
 	SetCurrentThreadName("IO");
-	AndroidJNIThreadContext jniContext;
 	while (ioManagerThreadEnabled && coreState != CORE_BOOT_ERROR && coreState != CORE_RUNTIME_ERROR && coreState != CORE_POWERDOWN) {
 		ioManager.RunEventsUntil(CoreTiming::GetTicks() + msToCycles(1000));
 	}
@@ -917,15 +913,13 @@ void __IoCopyDate(ScePspDateTime& date_out, const tm& date_in)
 
 static void __IoGetStat(SceIoStat *stat, PSPFileInfo &info) {
 	memset(stat, 0xfe, sizeof(SceIoStat));
+	stat->st_size = (s64) info.size;
 
 	int type, attr;
-	if (info.type & FILETYPE_DIRECTORY) {
-		type = SCE_STM_FDIR;
-		attr = TYPE_DIR;
-	} else {
-		type = SCE_STM_FREG;
-		attr = TYPE_FILE;
-	}
+	if (info.type & FILETYPE_DIRECTORY)
+		type = SCE_STM_FDIR, attr = TYPE_DIR;
+	else
+		type = SCE_STM_FREG, attr = TYPE_FILE;
 
 	stat->st_mode = type | info.access;
 	stat->st_attr = attr;
@@ -1039,14 +1033,7 @@ static u32 npdrmRead(FileNode *f, u8 *data, int size) {
 static bool __IoRead(int &result, int id, u32 data_addr, int size, int &us) {
 	PROFILE_THIS_SCOPE("io_rw");
 	// Low estimate, may be improved later from the ReadFile result.
-
-	if (PSP_CoreParameter().compat.flags().ForceUMDReadSpeed || g_Config.iIOTimingMethod == IOTIMING_UMDSLOWREALISTIC) {
-		us = size / 4.2;
-	}
-	else {
-		us = size / 100;
-	}
-
+	us = size / 100;
 	if (us < 100) {
 		us = 100;
 	}
@@ -1188,7 +1175,7 @@ static bool __IoWrite(int &result, int id, u32 data_addr, int size, int &us) {
 	if (id == PSP_STDOUT || id == PSP_STDERR) {
 		const char *str = (const char *) data_ptr;
 		const int str_size = size <= 0 ? 0 : (str[validSize - 1] == '\n' ? validSize - 1 : validSize);
-		INFO_LOG(PRINTF, "%s: %.*s", id == 1 ? "stdout" : "stderr", str_size, str);
+		INFO_LOG(SCEIO, "%s: %.*s", id == 1 ? "stdout" : "stderr", str_size, str);
 		result = validSize;
 		return true;
 	}
@@ -1214,7 +1201,7 @@ static bool __IoWrite(int &result, int id, u32 data_addr, int size, int &us) {
 		if (f->isTTY) {
 			const char *str = (const char *)data_ptr;
 			const int str_size = size <= 0 ? 0 : (str[validSize - 1] == '\n' ? validSize - 1 : validSize);
-			INFO_LOG(PRINTF, "%s: %.*s", "tty", str_size, str);
+			INFO_LOG(SCEIO, "%s: %.*s", "tty", str_size, str);
 			result = validSize;
 			return true;
 		}
@@ -1495,12 +1482,6 @@ static u32 sceIoLseek32Async(int id, int offset, int whence) {
 }
 
 static FileNode *__IoOpen(int &error, const char *filename, int flags, int mode) {
-	if (!filename) {
-		// To prevent crashes. Not sure about the correct value.
-		error = SCE_KERNEL_ERROR_ERRNO_FILE_NOT_FOUND;
-		return nullptr;
-	}
-
 	int access = FILEACCESS_NONE;
 	if (flags & PSP_O_RDONLY)
 		access |= FILEACCESS_READ;
@@ -1554,11 +1535,6 @@ static FileNode *__IoOpen(int &error, const char *filename, int flags, int mode)
 
 static u32 sceIoOpen(const char *filename, int flags, int mode) {
 	hleEatCycles(18000);
-
-	if (!filename) {
-		// Not tested on the PSP.
-		return hleLogError(SCEIO, SCE_KERNEL_ERROR_ERRNO_FILE_NOT_FOUND, "nullptr file not found");
-	}
 
 	if (!__KernelIsDispatchEnabled()) {
 		hleEatCycles(48000);
@@ -2020,8 +1996,8 @@ static u32 sceIoDevctl(const char *name, int cmd, u32 argAddr, int argLen, u32 o
 			EMULATOR_DEVCTL__TOGGLE_FASTFORWARD = 0x30,
 			EMULATOR_DEVCTL__GET_ASPECT_RATIO,
 			EMULATOR_DEVCTL__GET_SCALE,
-			EMULATOR_DEVCTL__GET_AXIS,
-			EMULATOR_DEVCTL__GET_VKEY,
+			EMULATOR_DEVCTL__GET_LTRIGGER,
+			EMULATOR_DEVCTL__GET_RTRIGGER
 		};
 
 		switch (cmd) {
@@ -2032,10 +2008,15 @@ static u32 sceIoDevctl(const char *name, int cmd, u32 argAddr, int argLen, u32 o
 		case EMULATOR_DEVCTL__SEND_OUTPUT:
 			{
 				std::string data(Memory::GetCharPointer(argAddr), argLen);
-				if (!System_SendDebugOutput(data))
-					DEBUG_LOG(SCEIO, "%s", data.c_str());
-				if (PSP_CoreParameter().collectDebugOutput)
-					*PSP_CoreParameter().collectDebugOutput += data;
+				if (PSP_CoreParameter().printfEmuLog) {
+					host->SendDebugOutput(data);
+				} else {
+					if (PSP_CoreParameter().collectEmuLog) {
+						*PSP_CoreParameter().collectEmuLog += data;
+					} else {
+						DEBUG_LOG(SCEIO, "%s", data.c_str());
+					}
+				}
 				return 0;
 			}
 		case EMULATOR_DEVCTL__IS_EMULATOR:
@@ -2055,7 +2036,7 @@ static u32 sceIoDevctl(const char *name, int cmd, u32 argAddr, int argLen, u32 o
 
 			__DisplayGetFramebuf(&topaddr, &linesize, nullptr, 0);
 			// TODO: Convert based on pixel format / mode / something?
-			System_SendDebugScreenshot(std::string((const char *)&topaddr[0], linesize * 272), 272);
+			host->SendDebugScreenshot(topaddr, linesize, 272);
 			return 0;
 		}
 		case EMULATOR_DEVCTL__TOGGLE_FASTFORWARD:
@@ -2066,11 +2047,11 @@ static u32 sceIoDevctl(const char *name, int cmd, u32 argAddr, int argLen, u32 o
 			return 0;
 		case EMULATOR_DEVCTL__GET_ASPECT_RATIO:
 			if (Memory::IsValidAddress(outPtr)) {
-				// TODO: Share code with CalculateDisplayOutputRect to take a few more things into account.
+				// TODO: Share code with CenterDisplayOutputRect to take a few more things into account.
 				// I have a planned further refactoring.
 				float ar;
 				if (g_Config.bDisplayStretch) {
-					ar = (float)g_display.dp_xres / (float)g_display.dp_yres;
+					ar = (float)dp_xres / (float)dp_yres;
 				} else {
 					ar = g_Config.fDisplayAspectRatio * (480.0f / 272.0f);
 				}
@@ -2081,19 +2062,15 @@ static u32 sceIoDevctl(const char *name, int cmd, u32 argAddr, int argLen, u32 o
 			if (Memory::IsValidAddress(outPtr)) {
 				// TODO: Maybe do something more sophisticated taking the longest side and screen rotation
 				// into account, etc.
-				float scale = (float)g_display.dp_xres * g_Config.fDisplayScale / 480.0f;
+				float scale = float(dp_xres) * g_Config.fDisplayScale / 480.0f;
 				Memory::Write_Float(scale, outPtr);
 			}
 			return 0;
-		case EMULATOR_DEVCTL__GET_AXIS:
-			if (Memory::IsValidAddress(outPtr) && (argAddr >= 0 && argAddr < JOYSTICK_AXIS_MAX)) {
-				Memory::Write_Float(HLEPlugins::PluginDataAxis[argAddr], outPtr);
-			}
+		case EMULATOR_DEVCTL__GET_LTRIGGER:
+			//To-do
 			return 0;
-		case EMULATOR_DEVCTL__GET_VKEY:
-			if (Memory::IsValidAddress(outPtr) && (argAddr >= 0 && argAddr < NKCODE_MAX)) {
-				Memory::Write_U8(HLEPlugins::GetKey(argAddr), outPtr);
-			}
+		case EMULATOR_DEVCTL__GET_RTRIGGER:
+			//To-do
 			return 0;
 		}
 
@@ -2195,12 +2172,8 @@ static u32 sceIoSetAsyncCallback(int id, u32 clbckId, u32 clbckArg)
 
 static u32 sceIoOpenAsync(const char *filename, int flags, int mode) {
 	hleEatCycles(18000);
-	if (!filename) {
-		// Not tested on the PSP.
-		return hleLogError(SCEIO, SCE_KERNEL_ERROR_ERRNO_FILE_NOT_FOUND, "nullptr file not found");
-	}
 
-	// TODO: Use an internal method so as not to pollute the log?
+	// TOOD: Use an internal method so as not to pollute the log?
 	// Intentionally does not work when interrupts disabled.
 	if (!__KernelIsDispatchEnabled())
 		sceKernelResumeDispatchThread(1);
@@ -2515,8 +2488,6 @@ static u32 sceIoDread(int id, u32 dirent_addr) {
 		bool isFAT = pspFileSystem.FlagsFromFilename(dir->name) & FileSystemFlags::SIMULATE_FAT32;
 		// Only write d_private for memory stick
 		if (isFAT) {
-			// All files look like they're executable on FAT. This is required for Beats, see issue #14812
-			entry->d_stat.st_mode |= 0111;
 			// write d_private for supporting Custom BGM
 			// ref JPCSP https://code.google.com/p/jpcsp/source/detail?r=3468
 			if (Memory::IsValidAddress(entry->d_private)){
@@ -2559,7 +2530,7 @@ static u32 sceIoDclose(int id) {
 	return kernelObjects.Destroy<DirListing>(id);
 }
 
-int __IoIoctl(u32 id, u32 cmd, u32 indataPtr, u32 inlen, u32 outdataPtr, u32 outlen, int &usec) {
+static int __IoIoctl(u32 id, u32 cmd, u32 indataPtr, u32 inlen, u32 outdataPtr, u32 outlen, int &usec) {
 	u32 error;
 	FileNode *f = __IoGetFd(id, error);
 	if (error) {
@@ -2572,7 +2543,7 @@ int __IoIoctl(u32 id, u32 cmd, u32 indataPtr, u32 inlen, u32 outdataPtr, u32 out
 	}
 
 	// TODO: Move this into each command, probably?
-	usec += 100;
+	usec = 100;
 
 	//KD Hearts:
 	//56:46:434 HLE\sceIo.cpp:886 E[HLE]: UNIMPL 0=sceIoIoctrl id: 0000011f, cmd 04100001, indataPtr 08b313d8, inlen 00000010, outdataPtr 00000000, outLen 0
@@ -2600,28 +2571,25 @@ int __IoIoctl(u32 id, u32 cmd, u32 indataPtr, u32 inlen, u32 outdataPtr, u32 out
 		pspFileSystem.SeekFile(f->handle, (s32)f->pgd_offset, FILEMOVE_BEGIN);
 		pspFileSystem.ReadFile(f->handle, pgd_header, 0x90);
 		f->pgdInfo = pgd_open(pgd_header, 2, key_ptr);
-		if (!f->pgdInfo) {
-			ERROR_LOG(SCEIO, "Not a valid PGD file. Examining.");
+		if(f->pgdInfo==NULL){
+			ERROR_LOG(SCEIO, "Not a valid PGD file. Open as normal file.");
 			f->npdrm = false;
 			pspFileSystem.SeekFile(f->handle, (s32)0, FILEMOVE_BEGIN);
-			if (memcmp(pgd_header, pgd_magic, 4) == 0) {
-				ERROR_LOG(SCEIO, "File is PGD file, but there's likely a key mismatch. Returning error.");
+			if(memcmp(pgd_header, pgd_magic, 4)==0){
 				// File is PGD file, but key mismatch
 				return ERROR_PGD_INVALID_HEADER;
-			} else {
-				WARN_LOG(SCEIO, "File is not encrypted, proceeding.");
+			}else{
 				// File is decrypted.
 				return 0;
 			}
-		} else {
-			// Everything OK.
+		}else{
+			// Everthing OK.
 			f->npdrm = true;
 			f->pgdInfo->data_offset += f->pgd_offset;
 			return 0;
 		}
 		break;
 	}
-
 	// Set PGD offset. Called from sceNpDrmEdataSetupKey
 	case 0x04100002:
 		f->pgd_offset = indataPtr;
@@ -2768,7 +2736,7 @@ int __IoIoctl(u32 id, u32 cmd, u32 indataPtr, u32 inlen, u32 outdataPtr, u32 out
 		// Even if the size is 4, it still actually reads a 16 byte struct, it seems.
 
 		//if (GetIOTimingMethod() == IOTIMING_REALISTIC) // Need a check for io timing method?
-		usec += 15000;// Fantasy Golf Pangya Portable(KS) needs a delay over 15000us.
+		usec = 15000;// Fantasy Golf Pangya Portable(KS) needs a delay over 15000us.
 
 		if (Memory::IsValidAddress(indataPtr) && inlen >= 4) {
 			struct SeekInfo {
@@ -2796,7 +2764,7 @@ int __IoIoctl(u32 id, u32 cmd, u32 indataPtr, u32 inlen, u32 outdataPtr, u32 out
 			if (result == (int)SCE_KERNEL_ERROR_ERRNO_FUNCTION_NOT_SUPPORTED) {
 				char temp[256];
 				// We want the reported message to include the cmd, so it's unique.
-				snprintf(temp, sizeof(temp), "sceIoIoctl(%%s, %08x, %%08x, %%x, %%08x, %%x)", cmd);
+				sprintf(temp, "sceIoIoctl(%%s, %08x, %%08x, %%x, %%08x, %%x)", cmd);
 				Reporting::ReportMessage(temp, f->fullpath.c_str(), indataPtr, inlen, outdataPtr, outlen);
 				ERROR_LOG(SCEIO, "UNIMPL 0=sceIoIoctl id: %08x, cmd %08x, indataPtr %08x, inlen %08x, outdataPtr %08x, outLen %08x", id,cmd,indataPtr,inlen,outdataPtr,outlen);
 			}
@@ -2957,7 +2925,7 @@ static int IoAsyncFinish(int id) {
 			break;
 
 		case IoAsyncOp::IOCTL:
-			us = 0;  // __IoIoctl will add 100.
+			us = 100;
 			f->asyncResult = __IoIoctl(id, params.ioctl.cmd, params.ioctl.inAddr, params.ioctl.inSize, params.ioctl.outAddr, params.ioctl.outSize, us);
 			DEBUG_LOG(SCEIO, "ASYNC sceIoIoctlAsync(%08x, %08x, %08x, %08x, %08x, %08x)", id, params.ioctl.cmd, params.ioctl.inAddr, params.ioctl.inSize, params.ioctl.outAddr, params.ioctl.outSize);
 			break;
@@ -3064,7 +3032,7 @@ const HLEFunction IoFileMgrForKernel[] = {
 	{0x3251EA56, &WrapU_IU<sceIoPollAsync>,             "sceIoPollAsync",              'i', "iP",     HLE_KERNEL_SYSCALL },
 	{0xE23EEC33, &WrapI_IU<sceIoWaitAsync>,             "sceIoWaitAsync",              'i', "iP",     HLE_KERNEL_SYSCALL },
 	{0x35DBD746, &WrapI_IU<sceIoWaitAsyncCB>,           "sceIoWaitAsyncCB",            'i', "iP",     HLE_KERNEL_SYSCALL },
-	{0xBD17474F, nullptr,                               "sceIoGetIobUserLevel",        '?', ""        },
+	{0xBD17474F, nullptr,                               "IoFileMgrForKernel_BD17474F", '?', ""        },
 	{0x76DA16E3, nullptr,                               "IoFileMgrForKernel_76DA16E3", '?', ""        },
 };
 

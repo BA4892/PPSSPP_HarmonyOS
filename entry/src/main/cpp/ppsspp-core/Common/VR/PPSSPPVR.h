@@ -1,10 +1,7 @@
 #pragma once
 
-#include <cstddef>
-
-struct AxisInput;
-struct TouchInput;
-struct KeyInput;
+#include "Common/Input/InputState.h"
+#include "Common/Input/KeyCodes.h"
 
 enum VRCompatFlag {
 	//compatibility tweaks
@@ -32,12 +29,12 @@ bool IsVREnabled();
 void InitVROnAndroid(void* vm, void* activity, const char* system, int version, const char* name);
 void EnterVR(bool firstStart, void* vulkanContext);
 void GetVRResolutionPerEye(int* width, int* height);
-void SetVRCallbacks(void(*axis)(const AxisInput *axis, size_t count), bool(*key)(const KeyInput &key), void(*touch)(const TouchInput &touch));
+void SetVRCallbacks(bool(*axis)(const AxisInput &axis), bool(*key)(const KeyInput &key), bool(*touch)(const TouchInput &touch));
 
 // VR input integration
 void SetVRAppMode(VRAppMode mode);
 void UpdateVRInput(bool haptics, float dp_xscale, float dp_yscale);
-bool UpdateVRAxis(const AxisInput *axes, size_t count);
+bool UpdateVRAxis(const AxisInput &axis);
 bool UpdateVRKeys(const KeyInput &key);
 
 // VR games compatibility
@@ -53,12 +50,10 @@ void PostVRFrameRender();
 int GetVRFBOIndex();
 int GetVRPassesCount();
 bool IsMultiviewSupported();
-bool IsPassthroughSupported();
 bool IsFlatVRGame();
 bool IsFlatVRScene();
 bool IsGameVRScene();
 bool Is2DVRObject(float* projMatrix, bool ortho);
-void UpdateVRParams(float* projMatrix);
+void UpdateVRParams(float* projMatrix, float* viewMatrix);
 void UpdateVRProjection(float* projMatrix, float* leftEye, float* rightEye);
 void UpdateVRView(float* leftEye, float* rightEye);
-void UpdateVRViewMatrices();

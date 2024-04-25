@@ -19,7 +19,6 @@
 #include "Common/Math/lin/matrix4x4.h"
 #include "Common/Math/math_util.h"
 #include "Common/Math/geom2d.h"
-#include "Common/Input/KeyCodes.h"
 
 #include "Common/Common.h"
 
@@ -109,6 +108,7 @@ struct Theme {
 	Style headerStyle;
 	Style infoStyle;
 
+	Style popupTitle;
 	Style popupStyle;
 
 	uint32_t backgroundColor;
@@ -372,7 +372,7 @@ class CallbackColorTween;
 
 class View {
 public:
-	View(LayoutParams *layoutParams = 0) : layoutParams_(layoutParams) {
+	View(LayoutParams *layoutParams = 0) : layoutParams_(layoutParams), visibility_(V_VISIBLE), measuredWidth_(0), measuredHeight_(0), enabledPtr_(0), enabled_(true), enabledMeansDisabled_(false) {
 		if (!layoutParams)
 			layoutParams_.reset(new LayoutParams());
 	}
@@ -468,7 +468,7 @@ public:
 	virtual bool IsViewGroup() const { return false; }
 	virtual bool ContainsSubview(const View *view) const { return false; }
 
-	virtual Point GetFocusPosition(FocusDirection dir) const;
+	Point GetFocusPosition(FocusDirection dir) const;
 
 	template <class T>
 	T *AddTween(T *t) {
@@ -481,22 +481,22 @@ protected:
 	std::unique_ptr<LayoutParams> layoutParams_;
 
 	std::string tag_;
-	Visibility visibility_ = V_VISIBLE;
+	Visibility visibility_;
 
 	// Results of measure pass. Set these in Measure.
-	float measuredWidth_ = 0.0f;
-	float measuredHeight_ = 0.0f;
+	float measuredWidth_;
+	float measuredHeight_;
 
 	// Outputs of layout. X/Y are absolute screen coordinates, hierarchy is "gone" here.
-	Bounds bounds_{};
+	Bounds bounds_;
 
 	std::vector<Tween *> tweens_;
 
 private:
 	std::function<bool()> enabledFunc_;
-	bool *enabledPtr_ = nullptr;
-	bool enabled_ = true;
-	bool enabledMeansDisabled_ = false;
+	bool *enabledPtr_;
+	bool enabled_;
+	bool enabledMeansDisabled_;
 
 	DISALLOW_COPY_AND_ASSIGN(View);
 };
@@ -620,7 +620,7 @@ public:
 	Event OnChange;
 
 private:
-	bool ApplyKey(InputKeyCode keyCode);
+	bool ApplyKey(int keyCode);
 
 	int *value_;
 	bool showPercent_;
@@ -630,7 +630,7 @@ private:
 	float paddingRight_;
 	int step_;
 	int repeat_ = 0;
-	InputKeyCode repeatCode_ = NKCODE_UNKNOWN;
+	int repeatCode_ = 0;
 };
 
 class SliderFloat : public Clickable {
@@ -650,7 +650,7 @@ public:
 	Event OnChange;
 
 private:
-	bool ApplyKey(InputKeyCode keyCode);
+	bool ApplyKey(int keyCode);
 
 	float *value_;
 	float minValue_;
@@ -658,7 +658,7 @@ private:
 	float paddingLeft_;
 	float paddingRight_;
 	int repeat_;
-	InputKeyCode repeatCode_ = NKCODE_UNKNOWN;
+	int repeatCode_ = 0;
 };
 
 // Basic button that modifies a bitfield based on the pressed status. Supports multitouch.
@@ -719,13 +719,10 @@ public:
 	void GetContentDimensionsBySpec(const UIContext &dc, MeasureSpec horiz, MeasureSpec vert, float &w, float &h) const override;
 	void Draw(UIContext &dc) override;
 	std::string DescribeText() const override;
-	void SetCentered(bool c) {
+	virtual void SetCentered(bool c) {
 		centered_ = c;
 	}
-	void SetDrawTextFlags(u32 flags) {
-		drawTextFlags_ = flags;
-	}
-	void SetIcon(ImageID iconImage, float scale = 1.0f, float rot = 0.0f, bool flipH = false, bool keepColor = true) {
+	virtual void SetIcon(ImageID iconImage, float scale = 1.0f, float rot = 0.0f, bool flipH = false, bool keepColor = true) {
 		rightIconKeepColor_ = keepColor;
 		rightIconScale_ = scale;
 		rightIconRot_ = rot;
@@ -736,21 +733,21 @@ public:
 protected:
 	// hackery
 	virtual bool IsSticky() const { return false; }
+	virtual float CalculateTextScale(const UIContext &dc, float availWidth) const;
 
 	std::string text_;
 	std::string smallText_;
 	ImageID image_;  // Centered if no text, on the left if text.
 	ImageID rightIconImage_ = ImageID::invalid();  // Shows in the right.
-	float rightIconScale_ = 0.0f;
-	float rightIconRot_ = 0.0f;
-	bool rightIconFlipH_ = false;
-	bool rightIconKeepColor_ = false;
+	float rightIconScale_;
+	float rightIconRot_;
+	bool rightIconFlipH_;
+	bool rightIconKeepColor_;
 	Padding textPadding_;
 	bool centered_ = false;
 	float imgScale_ = 1.0f;
 	float imgRot_ = 0.0f;
 	bool imgFlipH_ = false;
-	u32 drawTextFlags_ = 0;
 
 private:
 	bool selected_ = false;
@@ -810,48 +807,15 @@ private:
 	bool choiceStyle_ = false;
 };
 
-class AbstractChoiceWithValueDisplay : public Choice {
-public:
-	AbstractChoiceWithValueDisplay(const std::string &text, LayoutParams *layoutParams = nullptr)
-		: Choice(text, layoutParams) {
-	}
-
-	void Draw(UIContext &dc) override;
-	void GetContentDimensionsBySpec(const UIContext &dc, MeasureSpec horiz, MeasureSpec vert, float &w, float &h) const override;
-
-	void SetPasswordDisplay() {
-		passwordDisplay_ = true;
-	}
-
-protected:
-	virtual std::string ValueText() const = 0;
-
-	float CalculateValueScale(const UIContext &dc, const std::string &valueText, float availWidth) const;
-
-	bool passwordDisplay_ = false;
-};
-
-class ChoiceWithCallbackValueDisplay : public AbstractChoiceWithValueDisplay {
-public:
-	ChoiceWithCallbackValueDisplay(const std::string &text, std::function<std::string()> valueFunc, LayoutParams *layoutParams = nullptr)
-		: AbstractChoiceWithValueDisplay(text, layoutParams), valueFunc_(valueFunc) {}
-protected:
-	std::string ValueText() const override {
-		return valueFunc_();
-	}
-	std::function<std::string()> valueFunc_;
-};
-
 class ItemHeader : public Item {
 public:
 	ItemHeader(const std::string &text, LayoutParams *layoutParams = 0);
 	void Draw(UIContext &dc) override;
 	std::string DescribeText() const override;
 	void GetContentDimensionsBySpec(const UIContext &dc, MeasureSpec horiz, MeasureSpec vert, float &w, float &h) const override;
-	void SetLarge(bool large) { large_ = large; }
+
 private:
 	std::string text_;
-	bool large_ = false;
 };
 
 class PopupHeader : public Item {
@@ -889,29 +853,13 @@ public:
 	//allow external agents to toggle the checkbox
 	virtual void Toggle();
 	virtual bool Toggled() const;
+private:
+	float CalculateTextScale(const UIContext &dc, float availWidth) const;
 
-protected:
 	bool *toggle_;
 	std::string text_;
 	std::string smallText_;
 	ImageID imageID_;
-};
-
-class CollapsibleHeader : public CheckBox {
-public:
-	CollapsibleHeader(bool *open, const std::string &text, LayoutParams *layoutParams = nullptr);
-	void Draw(UIContext &dc) override;
-	void GetContentDimensionsBySpec(const UIContext &dc, MeasureSpec horiz, MeasureSpec vert, float &w, float &h) const override;
-	void GetContentDimensions(const UIContext &dc, float &w, float &h) const override;
-
-	Point GetFocusPosition(FocusDirection dir) const override;
-
-	void SetHasSubitems(bool hasSubItems) { hasSubItems_ = hasSubItems; }
-	void SetOpenPtr(bool *open) {
-		toggle_ = open;
-	}
-private:
-	bool hasSubItems_ = true;
 };
 
 class BitCheckBox : public CheckBox {
@@ -919,8 +867,6 @@ public:
 	BitCheckBox(uint32_t *bitfield, uint32_t bit, const std::string &text, const std::string &smallText = "", LayoutParams *layoutParams = nullptr)
 		: CheckBox(nullptr, text, smallText, layoutParams), bitfield_(bitfield), bit_(bit) {
 	}
-    
-	BitCheckBox(int *bitfield, int bit, const std::string &text, const std::string &smallText = "", LayoutParams *layoutParams = nullptr) : BitCheckBox((uint32_t *)bitfield, (uint32_t)bit, text, smallText, layoutParams) {}
 
 	void Toggle() override;
 	bool Toggled() const override;
@@ -941,25 +887,11 @@ public:
 	void GetContentDimensions(const UIContext &dc, float &w, float &h) const override {
 		w = size_; h = size_;
 	}
-
-	void GetContentDimensionsBySpec(const UIContext &dc, MeasureSpec horiz, MeasureSpec vert, float &w, float &h) const override {
-		if (horiz.type == AT_MOST || horiz.type == EXACTLY)
-			w = horiz.size;
-		else
-			w = size_;
-		if (vert.type == AT_MOST || vert.type == EXACTLY)
-			h = vert.size;
-		else
-			h = size_;
-	}
-
-	void Draw(UIContext &dc) override;
+	void Draw(UIContext &dc) override {}
 	std::string DescribeText() const override { return ""; }
-	void SetSeparator() { drawAsSeparator_ = true; }
 
 private:
 	float size_ = 0.0f;
-	bool drawAsSeparator_ = false;
 };
 
 class BorderView : public InertView {
@@ -979,10 +911,10 @@ private:
 
 class TextView : public InertView {
 public:
-	TextView(std::string_view text, LayoutParams *layoutParams = 0)
+	TextView(const std::string &text, LayoutParams *layoutParams = 0)
 		: InertView(layoutParams), text_(text), textAlign_(0), textColor_(0xFFFFFFFF), small_(false), shadow_(false), focusable_(false), clip_(true) {}
 
-	TextView(std::string_view text, int textAlign, bool small, LayoutParams *layoutParams = 0)
+	TextView(const std::string &text, int textAlign, bool small, LayoutParams *layoutParams = 0)
 		: InertView(layoutParams), text_(text), textAlign_(textAlign), textColor_(0xFFFFFFFF), small_(small), shadow_(false), focusable_(false), clip_(true) {}
 
 	void GetContentDimensionsBySpec(const UIContext &dc, MeasureSpec horiz, MeasureSpec vert, float &w, float &h) const override;
@@ -997,7 +929,6 @@ public:
 	void SetFocusable(bool focusable) { focusable_ = focusable; }
 	void SetClip(bool clip) { clip_ = clip; }
 	void SetBullet(bool bullet) { bullet_ = bullet; }
-	void SetPadding(float pad) { pad_ = pad; }
 
 	bool CanBeFocused() const override { return focusable_; }
 
@@ -1011,7 +942,6 @@ private:
 	bool focusable_;
 	bool clip_;
 	bool bullet_ = false;
-	float pad_ = 0.0f;
 };
 
 class TextEdit : public View {
@@ -1023,7 +953,6 @@ public:
 	void SetMaxLen(size_t maxLen) { maxLen_ = maxLen; }
 	void SetTextAlign(int align) { align_ = align; }  // Only really useful for setting FLAG_DYNAMIC_ASCII
 
-	void FocusChanged(int focusFlags) override;
 	void GetContentDimensions(const UIContext &dc, float &w, float &h) const override;
 	void Draw(UIContext &dc) override;
 	std::string DescribeText() const override;
@@ -1113,12 +1042,10 @@ private:
 };
 
 void MeasureBySpec(Size sz, float contentWidth, MeasureSpec spec, float *measured);
-void ApplyBoundsBySpec(Bounds &bounds, MeasureSpec horiz, MeasureSpec vert);
 
 bool IsDPadKey(const KeyInput &key);
 bool IsAcceptKey(const KeyInput &key);
 bool IsEscapeKey(const KeyInput &key);
-bool IsInfoKey(const KeyInput &key);
 bool IsTabLeftKey(const KeyInput &key);
 bool IsTabRightKey(const KeyInput &key);
 

@@ -36,10 +36,8 @@
 #include "Common/Data/Encoding/Utf8.h"
 #include "Common/Data/Format/IniFile.h"
 #include "Common/Log.h"
-#include "Common/System/OSD.h"
 #include "Common/File/FileUtil.h"
 #include "Common/StringUtils.h"
-#include "Common/Thread/ThreadUtil.h"
 #include "Core/Config.h"
 #include "Core/Loaders.h"
 #include "Core/ELF/ParamSFO.h"
@@ -86,28 +84,28 @@ Path GameManager::GetTempFilename() const {
 #endif
 }
 
-bool GameManager::IsGameInstalled(const std::string &name) {
+bool GameManager::IsGameInstalled(std::string name) {
 	Path pspGame = GetSysDirectory(DIRECTORY_GAME);
 	return File::Exists(pspGame / name);
 }
 
-bool GameManager::DownloadAndInstall(const std::string &storeFileUrl) {
+bool GameManager::DownloadAndInstall(std::string storeFileUrl) {
 	if (curDownload_.get() != nullptr) {
 		ERROR_LOG(HLE, "Can only process one download at a time");
 		return false;
 	}
-	if (InstallInProgress()) {
+	if (installInProgress_) {
 		ERROR_LOG(HLE, "Can't download when an install is in progress (yet)");
 		return false;
 	}
 
 	Path filename = GetTempFilename();
 	const char *acceptMime = "application/zip, application/x-cso, application/x-iso9660-image, application/octet-stream; q=0.9, */*; q=0.8";
-	curDownload_ = g_DownloadManager.StartDownload(storeFileUrl, filename, http::ProgressBarMode::VISIBLE, acceptMime);
+	curDownload_ = g_DownloadManager.StartDownload(storeFileUrl, filename, acceptMime);
 	return true;
 }
 
-bool GameManager::IsDownloading(const std::string &storeZipUrl) {
+bool GameManager::IsDownloading(std::string storeZipUrl) {
 	if (curDownload_)
 		return curDownload_->url() == storeZipUrl;
 	return false;
@@ -128,31 +126,26 @@ float GameManager::DownloadSpeedKBps() {
 	return 0.0f;
 }
 
-void GameManager::UninstallGame(const std::string &name) {
-	SetCurrentThreadName("UninstallGame");
-
-	AndroidJNIThreadContext context;  // Destructor detaches.
-
+bool GameManager::Uninstall(std::string name) {
+	if (name.empty()) {
+		ERROR_LOG(HLE, "Cannot remove an empty-named game");
+		return false;
+	}
 	Path gameDir = GetSysDirectory(DIRECTORY_GAME) / name;
-	auto st = GetI18NCategory(I18NCat::STORE);
-
-	INFO_LOG(HLE, "Uninstalling '%s'", gameDir.c_str());
+	INFO_LOG(HLE, "Deleting '%s'", gameDir.c_str());
 	if (!File::Exists(gameDir)) {
 		ERROR_LOG(HLE, "Game '%s' not installed, cannot uninstall", name.c_str());
-		return;
+		return false;
 	}
-	g_OSD.SetProgressBar("install", st->T("Uninstall"), 0.0f, 0.0f, 0.0f, 0.1f);
+
 	bool success = File::DeleteDirRecursively(gameDir);
-	g_OSD.RemoveProgressBar("install", success, 0.5f);
 	if (success) {
-		INFO_LOG(HLE, "Successfully uninstalled game '%s'", name.c_str());
-		InstallDone();
-		cleanRecentsAfter_ = true;
-		return;
+		INFO_LOG(HLE, "Successfully deleted game '%s'", name.c_str());
+		g_Config.CleanRecent();
+		return true;
 	} else {
-		ERROR_LOG(HLE, "Failed to uninstalled game '%s'", name.c_str());
-		InstallDone();
-		return;
+		ERROR_LOG(HLE, "Failed to delete game '%s'", name.c_str());
+		return false;
 	}
 }
 
@@ -176,13 +169,13 @@ void GameManager::Update() {
 		curDownload_.reset();
 	}
 
-	if (installDonePending_.exchange(false)) {
-		if (installThread_.joinable()) {
-			installThread_.join();
+	if (installDonePending_) {
+		if (installThread_.get() != nullptr) {
+			if (installThread_->joinable())
+				installThread_->join();
+			installThread_.reset();
 		}
-		if (cleanRecentsAfter_.exchange(false)) {
-			g_Config.CleanRecent();
-		}
+		installDonePending_ = false;
 	}
 }
 
@@ -284,32 +277,27 @@ ZipFileContents DetectZipFileContents(struct zip *z, ZipFileInfo *info) {
 }
 
 // Parameters need to be by value, since this is a thread func.
-bool GameManager::InstallGame(const Path &url, const Path &fileName, bool deleteAfter) {
-	SetCurrentThreadName("InstallGame");
-
-	if (installDonePending_) {
+bool GameManager::InstallGame(Path url, Path fileName, bool deleteAfter) {
+	if (installInProgress_) {
 		ERROR_LOG(HLE, "Cannot have two installs in progress at the same time");
 		return false;
 	}
 
-	AndroidJNIThreadContext context;  // Destructor detaches.
 	if (!File::Exists(fileName)) {
 		ERROR_LOG(HLE, "Game file '%s' doesn't exist", fileName.c_str());
 		return false;
 	}
-
-	auto st = GetI18NCategory(I18NCat::STORE);
-	auto di = GetI18NCategory(I18NCat::DIALOG);
-	auto sy = GetI18NCategory(I18NCat::SYSTEM);
 
 	std::string extension = url.GetFileExtension();
 	// Examine the URL to guess out what we're installing.
 	if (extension == ".cso" || extension == ".iso") {
 		// It's a raw ISO or CSO file. We just copy it to the destination.
 		std::string shortFilename = url.GetFilename();
-		bool success = InstallRawISO(fileName, shortFilename, deleteAfter);
-		return success;
+		return InstallRawISO(fileName, shortFilename, deleteAfter);
 	}
+
+	auto sy = GetI18NCategory("System");
+	installInProgress_ = true;
 
 	Path pspGame = GetSysDirectory(DIRECTORY_GAME);
 	Path dest = pspGame;
@@ -317,43 +305,36 @@ bool GameManager::InstallGame(const Path &url, const Path &fileName, bool delete
 
 	struct zip *z = ZipOpenPath(fileName);
 	if (!z) {
-		g_OSD.RemoveProgressBar("install", false, 0.5f);
-		SetInstallError(sy->T("Unable to open zip file"));
+		installInProgress_ = false;
 		return false;
 	}
 
 	ZipFileInfo info;
 	ZipFileContents contents = DetectZipFileContents(z, &info);
-	bool success = false;
 	switch (contents) {
 	case ZipFileContents::PSP_GAME_DIR:
 		INFO_LOG(HLE, "Installing '%s' into '%s'", fileName.c_str(), pspGame.c_str());
-		// InstallMemstickGame contains code to close (and delete) z.
-		success = InstallMemstickGame(z, fileName, pspGame, info, false, deleteAfter);
-		break;
+		// InstallMemstickGame contains code to close z.
+		return InstallMemstickGame(z, fileName, pspGame, info, false, deleteAfter);
 	case ZipFileContents::ISO_FILE:
 		INFO_LOG(HLE, "Installing '%s' into its containing directory", fileName.c_str());
 		// InstallZippedISO contains code to close z.
-		success = InstallZippedISO(z, info.isoFileIndex, fileName, deleteAfter);
-		break;
+		return InstallZippedISO(z, info.isoFileIndex, fileName, deleteAfter);
 	case ZipFileContents::TEXTURE_PACK:
 		// InstallMemstickGame contains code to close z, and works for textures too.
 		if (DetectTexturePackDest(z, info.textureIniIndex, dest)) {
-			INFO_LOG(HLE, "Installing texture pack '%s' into '%s'", fileName.c_str(), dest.c_str());
+			INFO_LOG(HLE, "Installing '%s' into '%s'", fileName.c_str(), dest.c_str());
 			File::CreateFullPath(dest);
-			// Install as a zip file if textures.ini is in the root. Performs better on Android.
-			if (info.stripChars == 0) {
-				success = InstallMemstickZip(z, fileName, dest / "textures.zip", info, deleteAfter);
-			} else {
-				// TODO: Can probably remove this, as we now put .nomedia in /TEXTURES directly.
-				File::CreateEmptyFile(dest / ".nomedia");
-				success = InstallMemstickGame(z, fileName, dest, info, true, deleteAfter);
-			}
+			// Install as a zip file if textures.ini is in the root.  Performs better on Android.
+			if (info.stripChars == 0)
+				return InstallMemstickZip(z, fileName, dest / "textures.zip", info, deleteAfter);
+			File::CreateEmptyFile(dest / ".nomedia");
+			return InstallMemstickGame(z, fileName, dest, info, true, deleteAfter);
 		} else {
 			zip_close(z);
 			z = nullptr;
 		}
-		break;
+		return false;
 	default:
 		ERROR_LOG(HLE, "File not a PSP game, no EBOOT.PBP found.");
 		SetInstallError(sy->T("Not a PSP game"));
@@ -361,14 +342,12 @@ bool GameManager::InstallGame(const Path &url, const Path &fileName, bool delete
 		z = nullptr;
 		if (deleteAfter)
 			File::Delete(fileName);
-		break;
+		return false;
 	}
-	g_OSD.RemoveProgressBar("install", success, 0.5f);
-	return success;
 }
 
 bool GameManager::DetectTexturePackDest(struct zip *z, int iniIndex, Path &dest) {
-	auto iz = GetI18NCategory(I18NCat::INSTALLZIP);
+	auto iz = GetI18NCategory("InstallZip");
 
 	struct zip_stat zstat;
 	zip_stat_index(z, iniIndex, 0, &zstat);
@@ -466,7 +445,6 @@ std::string GameManager::GetISOGameID(FileLoader *loader) const {
 	if (!bd) {
 		return "";
 	}
-
 	ISOFileSystem umd(&handles, bd);
 
 	PSPFileInfo info = umd.GetFileInfo("/PSP_GAME/PARAM.SFO");
@@ -539,9 +517,7 @@ bool GameManager::ExtractFile(struct zip *z, int file_index, const Path &outFile
 		delete[] buffer;
 		return true;
 	} else {
-		auto iz = GetI18NCategory(I18NCat::INSTALLZIP);
-		g_OSD.Show(OSDType::MESSAGE_ERROR, iz->T("Installation failed"));
-		ERROR_LOG(HLE, "Failed to open file for writing: %s", outFilename.c_str());
+		ERROR_LOG(HLE, "Failed to open file for writing");
 		return false;
 	}
 }
@@ -550,7 +526,7 @@ bool GameManager::InstallMemstickGame(struct zip *z, const Path &zipfile, const 
 	size_t allBytes = 0;
 	size_t bytesCopied = 0;
 
-	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	auto sy = GetI18NCategory("System");
 
 	auto fileAllowed = [&](const char *fn) {
 		if (!allowRoot && strchr(fn, '/') == 0)
@@ -567,12 +543,9 @@ bool GameManager::InstallMemstickGame(struct zip *z, const Path &zipfile, const 
 		return true;
 	};
 
-	auto di = GetI18NCategory(I18NCat::DIALOG);
-
 	// Create all the directories first in one pass
 	std::set<Path> createdDirs;
 	for (int i = 0; i < info.numFiles; i++) {
-		// Let's count the directories as the first 10%.
 		const char *fn = zip_get_name(z, i, 0);
 		std::string zippedName = fn;
 		if (zippedName.length() < (size_t)info.stripChars) {
@@ -598,7 +571,6 @@ bool GameManager::InstallMemstickGame(struct zip *z, const Path &zipfile, const 
 				allBytes += zstat.size;
 			}
 		}
-		g_OSD.SetProgressBar("install", di->T("Installing..."), 0.0f, info.numFiles, (i + 1) * 0.1f, 0.1f);
 	}
 
 	// Now, loop through again in a second pass, writing files.
@@ -616,26 +588,22 @@ bool GameManager::InstallMemstickGame(struct zip *z, const Path &zipfile, const 
 				continue;
 
 			if (!ExtractFile(z, i, outFilename, &bytesCopied, allBytes)) {
-				ERROR_LOG(HLE, "Bailing: Failed to extract file: %s -> %s", zippedName.c_str(), outFilename.c_str());
 				goto bail;
 			} else {
 				createdFiles.push_back(outFilename);
 			}
 		}
-		g_OSD.SetProgressBar("install", di->T("Installing..."), 0.0f, 1.0f, 0.1f + (i + 1) / (float)info.numFiles * 0.9f, 0.1f);
 	}
+	INFO_LOG(HLE, "Extracted %d files from zip (%d bytes / %d).", info.numFiles, (int)bytesCopied, (int)allBytes);
 
-	INFO_LOG(HLE, "Unzipped %d files (%d bytes / %d).", info.numFiles, (int)bytesCopied, (int)allBytes);
 	zip_close(z);
 	z = nullptr;
 	installProgress_ = 1.0f;
 	if (deleteAfter) {
-		INFO_LOG(HLE, "Deleting '%s' after extraction", zipfile.c_str());
 		File::Delete(zipfile);
 	}
 	InstallDone();
 	ResetInstallError();
-	g_OSD.RemoveProgressBar("install", true, 0.5f);
 	return true;
 
 bail:
@@ -649,7 +617,6 @@ bail:
 		File::DeleteDir(iter);
 	}
 	SetInstallError(sy->T("Storage full"));
-	g_OSD.RemoveProgressBar("install", false, 0.5f);
 	return false;
 }
 
@@ -657,7 +624,7 @@ bool GameManager::InstallMemstickZip(struct zip *z, const Path &zipfile, const P
 	size_t allBytes = 0;
 	size_t bytesCopied = 0;
 
-	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	auto sy = GetI18NCategory("System");
 
 	// We don't need the zip anymore, as we're going to copy it as-is.
 	zip_close(z);
@@ -676,8 +643,6 @@ bool GameManager::InstallMemstickZip(struct zip *z, const Path &zipfile, const P
 		return false;
 	}
 
-	auto di = GetI18NCategory(I18NCat::DIALOG);
-
 	const size_t blockSize = 1024 * 128;
 	u8 *buffer = new u8[blockSize];
 	while (bytesCopied < allBytes) {
@@ -688,7 +653,6 @@ bool GameManager::InstallMemstickZip(struct zip *z, const Path &zipfile, const P
 			break;
 		bytesCopied += readSize;
 		installProgress_ = (float)bytesCopied / (float)allBytes;
-		g_OSD.SetProgressBar("install", di->T("Installing..."), 0.0f, 1.0f, installProgress_, 0.1f);
 	}
 
 	delete[] buffer;
@@ -697,7 +661,6 @@ bool GameManager::InstallMemstickZip(struct zip *z, const Path &zipfile, const P
 
 	if (bytesCopied < allBytes) {
 		File::Delete(dest);
-		g_OSD.RemoveProgressBar("install", false, 0.5f);
 		SetInstallError(sy->T("Storage full"));
 		return false;
 	}
@@ -708,12 +671,12 @@ bool GameManager::InstallMemstickZip(struct zip *z, const Path &zipfile, const P
 	}
 	InstallDone();
 	ResetInstallError();
-	g_OSD.RemoveProgressBar("install", true, 0.5f);
 	return true;
 }
 
 bool GameManager::InstallZippedISO(struct zip *z, int isoFileIndex, const Path &zipfile, bool deleteAfter) {
 	// Let's place the output file in the currently selected Games directory.
+
 	std::string fn = zip_get_name(z, isoFileIndex, 0);
 	size_t nameOffset = fn.rfind('/');
 	if (nameOffset == std::string::npos) {
@@ -729,19 +692,13 @@ bool GameManager::InstallZippedISO(struct zip *z, int isoFileIndex, const Path &
 
 	Path outputISOFilename = Path(g_Config.currentDirectory) / fn.substr(nameOffset);
 	size_t bytesCopied = 0;
-	bool success = false;
-	auto di = GetI18NCategory(I18NCat::DIALOG);
-	g_OSD.SetProgressBar("install", di->T("Installing..."), 0.0f, 0.0f, 0.0f, 0.1f);
 	if (ExtractFile(z, isoFileIndex, outputISOFilename, &bytesCopied, allBytes)) {
-		INFO_LOG(IO, "Successfully unzipped ISO file to '%s'", outputISOFilename.c_str());
-		success = true;
+		INFO_LOG(IO, "Successfully extracted ISO file to '%s'", outputISOFilename.c_str());
 	}
 	zip_close(z);
-	if (success && deleteAfter) {
+	if (deleteAfter) {
 		File::Delete(zipfile);
-		g_OSD.SetProgressBar("install", di->T("Installing..."), 0.0f, 0.0f, 0.0f, 0.1f);
 	}
-	g_OSD.RemoveProgressBar("install", success, 0.5f);
 
 	z = 0;
 	installProgress_ = 1.0f;
@@ -751,37 +708,20 @@ bool GameManager::InstallZippedISO(struct zip *z, int isoFileIndex, const Path &
 }
 
 bool GameManager::InstallGameOnThread(const Path &url, const Path &fileName, bool deleteAfter) {
-	if (InstallInProgress() || installDonePending_) {
+	if (installInProgress_) {
 		return false;
 	}
-	installThread_ = std::thread(std::bind(&GameManager::InstallGame, this, url, fileName, deleteAfter));
-	return true;
-}
-
-bool GameManager::UninstallGameOnThread(const std::string &name) {
-	if (name.empty()) {
-		ERROR_LOG(HLE, "Cannot uninstall an empty-named game");
-		return false;
-	}
-	if (InstallInProgress() || installDonePending_ || curDownload_.get() != nullptr) {
-		return false;
-	}
-	installThread_ = std::thread(std::bind(&GameManager::UninstallGame, this, name));
+	installThread_.reset(new std::thread(std::bind(&GameManager::InstallGame, this, url, fileName, deleteAfter)));
 	return true;
 }
 
 bool GameManager::InstallRawISO(const Path &file, const std::string &originalName, bool deleteAfter) {
 	Path destPath = Path(g_Config.currentDirectory) / originalName;
-	auto di = GetI18NCategory(I18NCat::DIALOG);
-	g_OSD.SetProgressBar("install", di->T("Installing..."), 0.0f, 0.0f, 0.0f, 0.1f);
 	// TODO: To save disk space, we should probably attempt a move first.
 	if (File::Copy(file, destPath)) {
 		if (deleteAfter) {
 			File::Delete(file);
 		}
-		g_OSD.RemoveProgressBar("install", true, 0.5f);
-	} else {
-		g_OSD.RemoveProgressBar("install", false, 0.5f);
 	}
 	installProgress_ = 1.0f;
 	InstallDone();
@@ -790,11 +730,12 @@ bool GameManager::InstallRawISO(const Path &file, const std::string &originalNam
 }
 
 void GameManager::ResetInstallError() {
-	if (!InstallInProgress()) {
+	if (!installInProgress_) {
 		installError_.clear();
 	}
 }
 
 void GameManager::InstallDone() {
+	installInProgress_ = false;
 	installDonePending_ = true;
 }

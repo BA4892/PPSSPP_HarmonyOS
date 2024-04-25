@@ -128,10 +128,9 @@ u32 GetAdjustedRenderTargetAddress(u32 op) {
 	return (u32)-1;
 }
 
-// Note: this now always returns false, but still needs to be called.
-void CheckForTextureChange(u32 op, u32 addr) {
+bool IsTextureChangeBreakpoint(u32 op, u32 addr) {
 	if (!textureChangeTemp) {
-		return;
+		return false;
 	}
 
 	const u8 cmd = op >> 24;
@@ -143,30 +142,24 @@ void CheckForTextureChange(u32 op, u32 addr) {
 		if (cmd == GE_CMD_TEXTUREMAPENABLE) {
 			enabled = (op & 1) != 0;
 		} else {
-			return;
+			return false;
 		}
 	}
 	if (enabled && addr != lastTexture) {
 		textureChangeTemp = false;
 		lastTexture = addr;
-
-		// Silently convert to a primitive breakpoint, so we stop on use.
-		// Note: this may cause "spurious" breaks if the tex is changed and the changed back.
-		AddCmdBreakpoint(GE_CMD_PRIM, true);
-		AddCmdBreakpoint(GE_CMD_BEZIER, true);
-		AddCmdBreakpoint(GE_CMD_SPLINE, true);
-		AddCmdBreakpoint(GE_CMD_VAP, true);
+		return true;
+	} else {
+		return false;
 	}
 }
 
 bool IsTextureCmdBreakpoint(u32 op) {
 	const u32 addr = GetAdjustedTextureAddress(op);
 	if (addr != (u32)-1) {
-		CheckForTextureChange(op, addr);
-		return IsTextureBreakpoint(addr);
+		return IsTextureChangeBreakpoint(op, addr) || IsTextureBreakpoint(addr);
 	} else {
-		CheckForTextureChange(op, gstate.getTextureAddress(0));
-		return false;
+		return IsTextureChangeBreakpoint(op, gstate.getTextureAddress(0));
 	}
 }
 

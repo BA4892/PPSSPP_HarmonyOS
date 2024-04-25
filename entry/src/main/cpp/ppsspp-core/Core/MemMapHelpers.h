@@ -32,7 +32,7 @@ namespace Memory
 {
 
 inline void Memcpy(const u32 to_address, const void *from_data, const u32 len, const char *tag, size_t tagLen) {
-	u8 *to = GetPointerWriteRange(to_address, len);
+	u8 *to = GetPointerWrite(to_address);
 	if (to) {
 		memcpy(to, from_data, len);
 		if (!tag) {
@@ -45,7 +45,7 @@ inline void Memcpy(const u32 to_address, const void *from_data, const u32 len, c
 }
 
 inline void Memcpy(void *to_data, const u32 from_address, const u32 len, const char *tag, size_t tagLen) {
-	const u8 *from = GetPointerRange(from_address, len);
+	const u8 *from = GetPointer(from_address);
 	if (from) {
 		memcpy(to_data, from, len);
 		if (!tag) {
@@ -58,23 +58,24 @@ inline void Memcpy(void *to_data, const u32 from_address, const u32 len, const c
 }
 
 inline void Memcpy(const u32 to_address, const u32 from_address, const u32 len, const char *tag, size_t tagLen) {
-	u8 *to = GetPointerWriteRange(to_address, len);
+	u8 *to = GetPointerWrite(to_address);
 	// If not, GetPointer will log.
 	if (!to)
 		return;
-	const u8 *from = GetPointerRange(from_address, len);
+	const u8 *from = GetPointer(from_address);
 	if (!from)
 		return;
 
 	memcpy(to, from, len);
 
 	if (MemBlockInfoDetailed(len)) {
+		char tagData[128];
 		if (!tag) {
-			NotifyMemInfoCopy(to_address, from_address, len, "Memcpy/");
-		} else {
-			NotifyMemInfo(MemBlockFlags::READ, from_address, len, tag, tagLen);
-			NotifyMemInfo(MemBlockFlags::WRITE, to_address, len, tag, tagLen);
+			tagLen = FormatMemWriteTagAt(tagData, sizeof(tagData), "Memcpy/", from_address, len);
+			tag = tagData;
 		}
+		NotifyMemInfo(MemBlockFlags::READ, from_address, len, tag, tagLen);
+		NotifyMemInfo(MemBlockFlags::WRITE, to_address, len, tag, tagLen);
 	}
 }
 

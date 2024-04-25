@@ -144,10 +144,10 @@ private:
 		}
 	};
 
-	DenseHashMap<size_t, NearestFunc> cache_;
+	DenseHashMap<size_t, NearestFunc, nullptr> cache_;
 	std::unordered_map<SamplerID, const u8 *> addresses_;
 	std::unordered_set<SamplerID> compileQueue_;
-	static int clearGen_;
+	int clearGen_ = 0;
 	static thread_local LastCache lastFetch_;
 	static thread_local LastCache lastNearest_;
 	static thread_local LastCache lastLinear_;

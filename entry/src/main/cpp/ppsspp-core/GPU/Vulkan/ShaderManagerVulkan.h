@@ -19,7 +19,6 @@
 
 #include <cstdio>
 #include <cstdint>
-#include <mutex>
 
 #include "Common/Thread/Promise.h"
 #include "Common/Data/Collections/Hashmaps.h"
@@ -33,8 +32,7 @@
 #include "GPU/Common/ShaderUniforms.h"
 
 class VulkanContext;
-class DrawEngineVulkan;
-class VulkanPushPool;
+class VulkanPushBuffer;
 
 class VulkanFragmentShader {
 public:
@@ -42,6 +40,8 @@ public:
 	~VulkanFragmentShader();
 
 	const std::string &source() const { return source_; }
+
+	bool Failed() const { return failed_; }
 
 	std::string GetShaderString(DebugShaderStringType type) const;
 	Promise<VkShaderModule> *GetModule() { return module_; }
@@ -66,6 +66,7 @@ public:
 
 	const std::string &source() const { return source_; }
 
+	bool Failed() const { return failed_; }
 	bool UseHWTransform() const { return useHWTransform_; }  // TODO: Roll into flags
 	VertexShaderFlags Flags() const { return flags_; }
 
@@ -78,6 +79,7 @@ protected:
 
 	VulkanContext *vulkan_;
 	std::string source_;
+	bool failed_ = false;
 	bool useHWTransform_;
 	VShaderID id_;
 	VertexShaderFlags flags_;
@@ -90,8 +92,9 @@ public:
 
 	const std::string &source() const { return source_; }
 
-	std::string GetShaderString(DebugShaderStringType type) const;
+	bool Failed() const { return failed_; }
 
+	std::string GetShaderString(DebugShaderStringType type) const;
 	Promise<VkShaderModule> *GetModule() const { return module_; }
 	const GShaderID &GetID() { return id_; }
 
@@ -100,6 +103,7 @@ protected:
 
 	VulkanContext *vulkan_;
 	std::string source_;
+	bool failed_ = false;
 	GShaderID id_;
 };
 
@@ -108,11 +112,12 @@ public:
 	ShaderManagerVulkan(Draw::DrawContext *draw);
 	~ShaderManagerVulkan();
 
-	void DeviceLost() override;
-	void DeviceRestore(Draw::DrawContext *draw) override;
+	void DeviceLost();
+	void DeviceRestore(Draw::DrawContext *draw);
 
-	void GetShaders(int prim, VertexDecoder *decoder, VulkanVertexShader **vshader, VulkanFragmentShader **fshader, VulkanGeometryShader **gshader, const ComputedPipelineState &pipelineState, bool useHWTransform, bool useHWTessellation, bool weightsAsFloat, bool useSkinInDecode);
-	void ClearShaders() override;
+	void GetShaders(int prim, u32 vertType, VulkanVertexShader **vshader, VulkanFragmentShader **fshader, VulkanGeometryShader **gshader, const ComputedPipelineState &pipelineState, bool useHWTransform, bool useHWTessellation, bool weightsAsFloat, bool useSkinInDecode);
+	void ClearShaders();
+	void DirtyShader();
 	void DirtyLastShader() override;
 
 	int GetNumVertexShaders() const { return (int)vsCache_.size(); }
@@ -120,16 +125,15 @@ public:
 	int GetNumGeometryShaders() const { return (int)gsCache_.size(); }
 
 	// Used for saving/loading the cache. Don't need to be particularly fast.
-	VulkanVertexShader *GetVertexShaderFromID(VShaderID id) { return vsCache_.GetOrNull(id); }
-	VulkanFragmentShader *GetFragmentShaderFromID(FShaderID id) { return fsCache_.GetOrNull(id); }
-	VulkanGeometryShader *GetGeometryShaderFromID(GShaderID id) { return gsCache_.GetOrNull(id); }
-
+	VulkanVertexShader *GetVertexShaderFromID(VShaderID id) { return vsCache_.Get(id); }
+	VulkanFragmentShader *GetFragmentShaderFromID(FShaderID id) { return fsCache_.Get(id); }
+	VulkanGeometryShader *GetGeometryShaderFromID(GShaderID id) { return gsCache_.Get(id); }
 	VulkanVertexShader *GetVertexShaderFromModule(VkShaderModule module);
 	VulkanFragmentShader *GetFragmentShaderFromModule(VkShaderModule module);
 	VulkanGeometryShader *GetGeometryShaderFromModule(VkShaderModule module);
 
-	std::vector<std::string> DebugGetShaderIDs(DebugShaderType type) override;
-	std::string DebugGetShaderString(std::string id, DebugShaderType type, DebugShaderStringType stringType) override;
+	std::vector<std::string> DebugGetShaderIDs(DebugShaderType type);
+	std::string DebugGetShaderString(std::string id, DebugShaderType type, DebugShaderStringType stringType);
 
 	uint64_t UpdateUniforms(bool useBufferedRendering);
 
@@ -139,33 +143,32 @@ public:
 	bool IsLightDirty() { return true; }
 	bool IsBoneDirty() { return true; }
 
-	uint32_t PushBaseBuffer(VulkanPushPool *dest, VkBuffer *buf) {
-		return dest->Push(&ub_base, sizeof(ub_base), uboAlignment_, buf);
+	uint32_t PushBaseBuffer(VulkanPushBuffer *dest, VkBuffer *buf) {
+		return dest->PushAligned(&ub_base, sizeof(ub_base), uboAlignment_, buf);
 	}
-	uint32_t PushLightBuffer(VulkanPushPool *dest, VkBuffer *buf) {
-		return dest->Push(&ub_lights, sizeof(ub_lights), uboAlignment_, buf);
+	uint32_t PushLightBuffer(VulkanPushBuffer *dest, VkBuffer *buf) {
+		return dest->PushAligned(&ub_lights, sizeof(ub_lights), uboAlignment_, buf);
 	}
 	// TODO: Only push half the bone buffer if we only have four bones.
-	uint32_t PushBoneBuffer(VulkanPushPool *dest, VkBuffer *buf) {
-		return dest->Push(&ub_bones, sizeof(ub_bones), uboAlignment_, buf);
+	uint32_t PushBoneBuffer(VulkanPushBuffer *dest, VkBuffer *buf) {
+		return dest->PushAligned(&ub_bones, sizeof(ub_bones), uboAlignment_, buf);
 	}
 
-	bool LoadCacheFlags(FILE *f, DrawEngineVulkan *drawEngine);
 	bool LoadCache(FILE *f);
-	void SaveCache(FILE *f, DrawEngineVulkan *drawEngine);
+	void SaveCache(FILE *f);
 
 private:
 	void Clear();
 
 	ShaderLanguageDesc compat_;
 
-	typedef DenseHashMap<FShaderID, VulkanFragmentShader *> FSCache;
+	typedef DenseHashMap<FShaderID, VulkanFragmentShader *, nullptr> FSCache;
 	FSCache fsCache_;
 
-	typedef DenseHashMap<VShaderID, VulkanVertexShader *> VSCache;
+	typedef DenseHashMap<VShaderID, VulkanVertexShader *, nullptr> VSCache;
 	VSCache vsCache_;
 
-	typedef DenseHashMap<GShaderID, VulkanGeometryShader *> GSCache;
+	typedef DenseHashMap<GShaderID, VulkanGeometryShader *, nullptr> GSCache;
 	GSCache gsCache_;
 
 	char *codeBuffer_;

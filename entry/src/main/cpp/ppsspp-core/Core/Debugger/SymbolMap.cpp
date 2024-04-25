@@ -181,14 +181,6 @@ bool SymbolMap::LoadSymbolMap(const Path &filename) {
 		if (type == ST_DATA && size == 0)
 			size = 4;
 
-		// Ignore syscalls, will be recognized from stubs.
-		// Note: it's still useful to save these for grepping and importing into other tools.
-		if (strncmp(name, "zz_sce", 6) == 0)
-			continue;
-		// Also ignore unresolved imports, which will similarly be replaced.
-		if (strncmp(name, "zz_[UNK", 7) == 0)
-			continue;
-
 		if (!strcmp(name, ".text") || !strcmp(name, ".init") || strlen(name) <= 1) {
 
 		} else {
@@ -214,12 +206,12 @@ bool SymbolMap::LoadSymbolMap(const Path &filename) {
 	return started;
 }
 
-bool SymbolMap::SaveSymbolMap(const Path &filename) const {
+void SymbolMap::SaveSymbolMap(const Path &filename) const {
 	std::lock_guard<std::recursive_mutex> guard(lock_);
 
 	// Don't bother writing a blank file.
 	if (!File::Exists(filename) && functions.empty() && data.empty()) {
-		return true;
+		return;
 	}
 
 	// TODO(scoped): Use gzdopen
@@ -230,7 +222,7 @@ bool SymbolMap::SaveSymbolMap(const Path &filename) const {
 #endif
 
 	if (f == Z_NULL)
-		return false;
+		return;
 
 	gzprintf(f, ".text\n");
 
@@ -249,7 +241,6 @@ bool SymbolMap::SaveSymbolMap(const Path &filename) const {
 		gzprintf(f, "%08x %08x %x %i %s\n", e.start, e.size, e.module, ST_DATA, GetLabelNameRel(e.start, e.module));
 	}
 	gzclose(f);
-	return true;
 }
 
 bool SymbolMap::LoadNocashSym(const Path &filename) {
@@ -1065,7 +1056,6 @@ void SymbolMap::GetLabels(std::vector<LabelDefinition> &dest) {
 		entry.value = it->first;
 		std::string name = it->second.name;
 		std::transform(name.begin(), name.end(), name.begin(), ::tolower);
-		entry.name = Identifier(name);
 		dest.push_back(entry);
 	}
 }
@@ -1114,7 +1104,7 @@ void SymbolMap::FillSymbolListBox(HWND listbox,SymbolType symType) {
 
 	case ST_DATA:
 		{
-			size_t count = ARRAYSIZE(defaultSymbols)+activeData.size();
+			int count = ARRAYSIZE(defaultSymbols)+(int)activeData.size();
 			SendMessage(listbox, LB_INITSTORAGE, (WPARAM)count, (LPARAM)count * 30);
 
 			for (int i = 0; i < ARRAYSIZE(defaultSymbols); i++) {

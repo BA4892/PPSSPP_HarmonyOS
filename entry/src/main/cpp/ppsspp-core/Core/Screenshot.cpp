@@ -340,13 +340,15 @@ bool TakeGameScreenshot(const Path &filename, ScreenshotFormat fmt, ScreenshotTy
 
 	if (type == SCREENSHOT_DISPLAY || type == SCREENSHOT_RENDER) {
 		success = gpuDebug->GetCurrentFramebuffer(buf, type == SCREENSHOT_RENDER ? GPU_DBG_FRAMEBUF_RENDER : GPU_DBG_FRAMEBUF_DISPLAY, maxRes);
+
+		// Only crop to the top left when using a render screenshot.
 		w = maxRes > 0 ? 480 * maxRes : PSP_CoreParameter().renderWidth;
 		h = maxRes > 0 ? 272 * maxRes : PSP_CoreParameter().renderHeight;
-	} else if (g_display.rotation != DisplayRotation::ROTATE_0) {
+	} else if (g_display_rotation != DisplayRotation::ROTATE_0) {
 		GPUDebugBuffer temp;
 		success = gpuDebug->GetOutputFramebuffer(temp);
 		if (success) {
-			buf = ApplyRotation(temp, g_display.rotation);
+			buf = ApplyRotation(temp, g_display_rotation);
 		}
 	} else {
 		success = gpuDebug->GetOutputFramebuffer(buf);
@@ -357,8 +359,8 @@ bool TakeGameScreenshot(const Path &filename, ScreenshotFormat fmt, ScreenshotTy
 		return false;
 	}
 
+	u8 *flipbuffer = nullptr;
 	if (success) {
-		u8 *flipbuffer = nullptr;
 		const u8 *buffer = ConvertBufferToScreenshot(buf, false, flipbuffer, w, h);
 		success = buffer != nullptr;
 		if (success) {
@@ -369,13 +371,12 @@ bool TakeGameScreenshot(const Path &filename, ScreenshotFormat fmt, ScreenshotTy
 
 			success = Save888RGBScreenshot(filename, fmt, buffer, w, h);
 		}
-		delete[] flipbuffer;
 	}
+	delete [] flipbuffer;
 
 	if (!success) {
 		ERROR_LOG(IO, "Failed to write screenshot.");
 	}
-
 	return success;
 }
 

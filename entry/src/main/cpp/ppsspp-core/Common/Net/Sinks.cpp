@@ -220,7 +220,7 @@ void InputSink::AccountDrain(size_t bytes) {
 	}
 }
 
-bool InputSink::Empty() const {
+bool InputSink::Empty() {
 	return valid_ == 0;
 }
 
@@ -418,12 +418,8 @@ void OutputSink::AccountDrain(int bytes) {
 	}
 }
 
-bool OutputSink::Empty() const {
+bool OutputSink::Empty() {
 	return valid_ == 0;
 }
 
-size_t OutputSink::BytesRemaining() const {
-	return valid_;
-}
-
-}  // namespace net
+};

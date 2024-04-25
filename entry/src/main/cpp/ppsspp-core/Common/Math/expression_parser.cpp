@@ -1,4 +1,3 @@
-#include "Common/StringUtils.h"
 #include "expression_parser.h"
 #include <ctype.h>
 #include <cstring>
@@ -15,7 +14,7 @@ typedef enum {
 
 typedef enum { EXCOMM_CONST, EXCOMM_CONST_FLOAT, EXCOMM_REF, EXCOMM_OP } ExpressionCommand;
 
-static std::string expressionError;
+static char expressionError[512];
 
 typedef struct {
 	char Name[4];
@@ -220,7 +219,7 @@ bool isAlphaNum(char c)
 
 bool initPostfixExpression(const char* infix, IExpressionFunctions* funcs, PostfixExpression& dest)
 {
-	expressionError.clear();
+	expressionError[0] = 0;
 
 	int infixPos = 0;
 	int infixLen = (int)strlen(infix);
@@ -254,11 +253,11 @@ bool initPostfixExpression(const char* infix, IExpressionFunctions* funcs, Postf
 				isFloat = true;
 			else if (parseNumber(subStr,16,subPos,value) == false)
 			{
-				expressionError = StringFromFormat("Invalid number \"%s\"", subStr);
+				snprintf(expressionError, sizeof(expressionError), "Invalid number \"%s\"",subStr);
 				return false;
 			}
 
-			dest.emplace_back(isFloat?EXCOMM_CONST_FLOAT:EXCOMM_CONST,value);
+			dest.push_back(ExpressionPair(isFloat?EXCOMM_CONST_FLOAT:EXCOMM_CONST,value));
 			lastOpcode = EXOP_NUMBER;
 		} else if ((first >= 'a' && first <= 'z') || first == '@')
 		{
@@ -271,26 +270,26 @@ bool initPostfixExpression(const char* infix, IExpressionFunctions* funcs, Postf
 			uint32_t value;
 			if (funcs->parseReference(subStr,value) == true)
 			{
-				dest.emplace_back(EXCOMM_REF,value);
+				dest.push_back(ExpressionPair(EXCOMM_REF,value));
 				lastOpcode = EXOP_NUMBER;
 				continue;
 			}
 
 			if (funcs->parseSymbol(subStr,value) == true)
 			{
-				dest.emplace_back(EXCOMM_CONST,value);
+				dest.push_back(ExpressionPair(EXCOMM_CONST,value));
 				lastOpcode = EXOP_NUMBER;
 				continue;
 			}
 
-			expressionError = StringFromFormat("Invalid symbol \"%s\"", subStr);
+			snprintf(expressionError, sizeof(expressionError), "Invalid symbol \"%s\"",subStr);
 			return false;
 		} else {
 			int len;
 			ExpressionOpcodeType type = getExpressionOpcode(&infix[infixPos],len,lastOpcode);
 			if (type == EXOP_NONE)
 			{
-				expressionError = StringFromFormat("Invalid operator at \"%s\"", &infix[infixPos]);
+				snprintf(expressionError, sizeof(expressionError), "Invalid operator at \"%s\"",&infix[infixPos]);
 				return false;
 			}
 
@@ -305,13 +304,13 @@ bool initPostfixExpression(const char* infix, IExpressionFunctions* funcs, Postf
 				{
 					if (opcodeStack.empty())
 					{		
-						expressionError = "Closing parenthesis without opening one";
+						snprintf(expressionError, sizeof(expressionError), "Closing parenthesis without opening one");
 						return false;
 					}
 					ExpressionOpcodeType t = opcodeStack[opcodeStack.size()-1];
 					opcodeStack.pop_back();
 					if (t == EXOP_BRACKETL) break;
-					dest.emplace_back(EXCOMM_OP,t);
+					dest.push_back(ExpressionPair(EXCOMM_OP,t));
 				}
 				break;
 			case EXOP_MEMR:
@@ -319,17 +318,17 @@ bool initPostfixExpression(const char* infix, IExpressionFunctions* funcs, Postf
 				{
 					if (opcodeStack.empty())
 					{		
-						expressionError = "Closing bracket without opening one";
+						snprintf(expressionError, sizeof(expressionError), "Closing bracket without opening one");
 						return false;
 					}
 					ExpressionOpcodeType t = opcodeStack[opcodeStack.size()-1];
 					opcodeStack.pop_back();
 					if (t == EXOP_MEML)
 					{
-						dest.emplace_back(EXCOMM_OP,EXOP_MEM);
+						dest.push_back(ExpressionPair(EXCOMM_OP,EXOP_MEM));
 						break;
 					}
-					dest.emplace_back(EXCOMM_OP,t);
+					dest.push_back(ExpressionPair(EXCOMM_OP,t));
 				}
 				type = EXOP_NUMBER;
 				break;
@@ -350,7 +349,7 @@ bool initPostfixExpression(const char* infix, IExpressionFunctions* funcs, Postf
 
 						if (ExpressionOpcodes[t].Priority >= CurrentPriority)
 						{
-							dest.emplace_back(EXCOMM_OP,t);
+							dest.push_back(ExpressionPair(EXCOMM_OP,t));
 						} else {
 							opcodeStack.push_back(t);
 							break;
@@ -372,10 +371,10 @@ bool initPostfixExpression(const char* infix, IExpressionFunctions* funcs, Postf
 
 		if (t == EXOP_BRACKETL)	// opening bracket without closing one
 		{
-			expressionError = "Parenthesis not closed";
+			snprintf(expressionError, sizeof(expressionError), "Parenthesis not closed");
 			return false;
 		}
-		dest.emplace_back(EXCOMM_OP,t);
+		dest.push_back(ExpressionPair(EXCOMM_OP,t));
 	}
 
 #if 0			// only for testing
@@ -387,13 +386,13 @@ bool initPostfixExpression(const char* infix, IExpressionFunctions* funcs, Postf
 		{
 		case EXCOMM_CONST:
 		case EXCOMM_CONST_FLOAT:
-			testPos += snprintf(&test[testPos], sizeof(test) - testPos, "0x%04X ", dest[i].second);
+			testPos += sprintf(&test[testPos],"0x%04X ",dest[i].second);
 			break;
 		case EXCOMM_REF:
-			testPos += snprintf(&test[testPos], sizeof(test) - testPos, "r%d ", dest[i].second);
+			testPos += sprintf(&test[testPos],"r%d ",dest[i].second);
 			break;
 		case EXCOMM_OP:
-			testPos += snprintf(&test[testPos], sizeof(test) - testPos, "%s ", ExpressionOpcodes[dest[i].second].Name);
+			testPos += sprintf(&test[testPos],"%s ",ExpressionOpcodes[dest[i].second].Name);
 			break;
 		};
 	}
@@ -431,7 +430,7 @@ bool parsePostfixExpression(PostfixExpression& exp, IExpressionFunctions* funcs,
 			opcode = exp[num++].second;
 			if (valueStack.size() < ExpressionOpcodes[opcode].args)
 			{
-				expressionError = "Not enough arguments";
+				snprintf(expressionError, sizeof(expressionError), "Not enough arguments");
 				return false;
 			}
 			for (int l = 0; l < ExpressionOpcodes[opcode].args; l++)
@@ -447,12 +446,12 @@ bool parsePostfixExpression(PostfixExpression& exp, IExpressionFunctions* funcs,
 			case EXOP_MEMSIZE:	// must be followed by EXOP_MEM
 				if (exp[num++].second != EXOP_MEM)
 				{
-					expressionError = "Invalid memsize operator";
+					snprintf(expressionError, sizeof(expressionError), "Invalid memsize operator");
 					return false;
 				}
 
 				uint32_t val;
-				if (funcs->getMemoryValue(arg[1], arg[0], val, &expressionError) == false)
+				if(funcs->getMemoryValue(arg[1],arg[0],val,expressionError) == false)
 				{
 					return false;
 				}
@@ -461,7 +460,7 @@ bool parsePostfixExpression(PostfixExpression& exp, IExpressionFunctions* funcs,
 			case EXOP_MEM:
 				{
 					uint32_t val;
-					if (funcs->getMemoryValue(arg[0], 4, val, &expressionError) == false)
+					if (funcs->getMemoryValue(arg[0],4,val,expressionError) == false)
 					{
 						return false;
 					}
@@ -480,7 +479,7 @@ bool parsePostfixExpression(PostfixExpression& exp, IExpressionFunctions* funcs,
 				valueStack.push_back(~arg[0]);
 				break;
 			case EXOP_LOGNOT:			// !b
-				valueStack.push_back(!(arg[0] != 0));
+				valueStack.push_back(!arg[0]);
 				break;
 			case EXOP_MUL:			// a*b
 				if (useFloat)
@@ -491,7 +490,7 @@ bool parsePostfixExpression(PostfixExpression& exp, IExpressionFunctions* funcs,
 			case EXOP_DIV:			// a/b
 				if (arg[0] == 0)
 				{
-					expressionError = "Division by zero";
+					snprintf(expressionError, sizeof(expressionError), "Division by zero");
 					return false;
 				}
 				if (useFloat)
@@ -502,7 +501,7 @@ bool parsePostfixExpression(PostfixExpression& exp, IExpressionFunctions* funcs,
 			case EXOP_MOD:			// a%b
 				if (arg[0] == 0)
 				{
-					expressionError = "Modulo by zero";
+					snprintf(expressionError, sizeof(expressionError), "Modulo by zero");
 					return false;
 				}
 				valueStack.push_back(arg[1]%arg[0]);
@@ -575,7 +574,7 @@ bool parsePostfixExpression(PostfixExpression& exp, IExpressionFunctions* funcs,
 			case EXOP_TERTELSE:			// exp ? exp : exp, else muss zuerst kommen!
 				if (exp[num++].second != EXOP_TERTIF)
 				{
-					expressionError = "Invalid tertiary operator";
+					snprintf(expressionError, sizeof(expressionError), "Invalid tertiary operator");
 					return false;
 				}
 				valueStack.push_back(arg[2]?arg[1]:arg[0]);
@@ -596,9 +595,8 @@ bool parseExpression(const char *exp, IExpressionFunctions *funcs, uint32_t &des
 	return parsePostfixExpression(postfix,funcs,dest);
 }
 
-const char *getExpressionError()
+const char* getExpressionError()
 {
-	if (expressionError.empty())
-		expressionError = "Invalid expression";
-	return expressionError.c_str();
+	if (expressionError[0] == 0) snprintf(expressionError, sizeof(expressionError), "Invalid expression");
+	return expressionError;
 }

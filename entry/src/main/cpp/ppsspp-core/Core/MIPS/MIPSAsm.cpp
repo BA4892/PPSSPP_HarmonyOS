@@ -60,10 +60,8 @@ public:
 		return true;
 	}
 	bool seekPhysical(int64_t physicalAddress) override { return seekVirtual(physicalAddress); }
-	const fs::path &getFileName() override { return dummyFilename_; }
 private:
 	u64 address;
-	fs::path dummyFilename_;
 };
 
 bool MipsAssembleOpcode(const char *line, DebugInterface *cpu, u32 address) {
@@ -74,10 +72,6 @@ bool MipsAssembleOpcode(const char *line, DebugInterface *cpu, u32 address) {
 
 	ArmipsArguments args;
 	args.mode = ArmipsMode::MEMORY;
-	args.content = str + std::string(line);
-	args.silent = true;
-	args.memoryFile.reset(new PspAssemblerFile());
-	args.errorsResult = &errors;
 
 	if (g_symbolMap) {
 		g_symbolMap->GetLabels(args.labels);

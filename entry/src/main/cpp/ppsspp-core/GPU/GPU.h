@@ -66,7 +66,6 @@ inline unsigned int toFloat24(float f) {
 	return i >> 8;
 }
 
-// The ToString function lives in GPUCommonHW.cpp.
 struct GPUStatistics {
 	void Reset() {
 		ResetFrame();
@@ -75,26 +74,22 @@ struct GPUStatistics {
 
 	void ResetFrame() {
 		numDrawCalls = 0;
-		numVertexDecodes = 0;
-		numCulledDraws = 0;
-		numDrawSyncs = 0;
-		numListSyncs = 0;
+		numCachedDrawCalls = 0;
 		numVertsSubmitted = 0;
-		numVertsDecoded = 0;
+		numCachedVertsDrawn = 0;
 		numUncachedVertsDrawn = 0;
+		numTrackedVertexArrays = 0;
 		numTextureInvalidations = 0;
 		numTextureInvalidationsByFramebuffer = 0;
 		numTexturesHashed = 0;
+		numTextureSwitches = 0;
 		numTextureDataBytesHashed = 0;
+		numShaderSwitches = 0;
 		numFlushes = 0;
-		numBBOXJumps = 0;
-		numPlaneUpdates = 0;
 		numTexturesDecoded = 0;
 		numFramebufferEvaluations = 0;
-		numBlockingReadbacks = 0;
 		numReadbacks = 0;
 		numUploads = 0;
-		numCachedUploads = 0;
 		numDepal = 0;
 		numClears = 0;
 		numDepthCopies = 0;
@@ -102,36 +97,30 @@ struct GPUStatistics {
 		numColorCopies = 0;
 		numCopiesForShaderBlend = 0;
 		numCopiesForSelfTex = 0;
-		numBlockTransfers = 0;
-		numReplacerTrackedTex = 0;
-		numCachedReplacedTextures = 0;
 		msProcessingDisplayLists = 0;
 		vertexGPUCycles = 0;
 		otherGPUCycles = 0;
+		memset(gpuCommandsAtCallLevel, 0, sizeof(gpuCommandsAtCallLevel));
 	}
 
 	// Per frame statistics
 	int numDrawCalls;
-	int numVertexDecodes;
-	int numCulledDraws;
-	int numDrawSyncs;
-	int numListSyncs;
+	int numCachedDrawCalls;
 	int numFlushes;
-	int numBBOXJumps;
-	int numPlaneUpdates;
 	int numVertsSubmitted;
-	int numVertsDecoded;
+	int numCachedVertsDrawn;
 	int numUncachedVertsDrawn;
+	int numTrackedVertexArrays;
 	int numTextureInvalidations;
 	int numTextureInvalidationsByFramebuffer;
 	int numTexturesHashed;
 	int numTextureDataBytesHashed;
+	int numTextureSwitches;
+	int numShaderSwitches;
 	int numTexturesDecoded;
 	int numFramebufferEvaluations;
-	int numBlockingReadbacks;
 	int numReadbacks;
 	int numUploads;
-	int numCachedUploads;
 	int numDepal;
 	int numClears;
 	int numDepthCopies;
@@ -139,12 +128,10 @@ struct GPUStatistics {
 	int numColorCopies;
 	int numCopiesForShaderBlend;
 	int numCopiesForSelfTex;
-	int numBlockTransfers;
-	int numReplacerTrackedTex;
-	int numCachedReplacedTextures;
 	double msProcessingDisplayLists;
 	int vertexGPUCycles;
 	int otherGPUCycles;
+	int gpuCommandsAtCallLevel[4];
 
 	// Flip count. Doesn't really belong here.
 	int numFlips;
@@ -160,7 +147,4 @@ namespace Draw {
 
 bool GPU_Init(GraphicsContext *ctx, Draw::DrawContext *draw);
 bool GPU_IsReady();
-bool GPU_IsStarted();
 void GPU_Shutdown();
-
-const char *RasterChannelToString(RasterChannel channel);

@@ -236,7 +236,7 @@ static void load_sample(ptrdiff_t w, ptrdiff_t h, ptrdiff_t s, const u8 *pixels,
 				break;
 			case 2: // Zero
 				memset(output, 0, 4);
-				return;
+				break;
 		}
 	}
 	memcpy(output, pixels + s*y + 4*x, 4);
@@ -395,7 +395,7 @@ static void upscale_block_sse2(
 				_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(S(0)), C0),
 				_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(S(1)), C1),
 				_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(S(2)), C2),
-					   _mm_mul_ps(_mm_loadu_ps(S(3)), C3)))));
+						   _mm_mul_ps(_mm_loadu_ps(S(3)), C3)))));
 		#undef S
 	}
 	// Vertical pass.
@@ -410,7 +410,7 @@ static void upscale_block_sse2(
 				_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(S(0)), C0),
 				_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(S(1)), C1),
 				_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(S(2)), C2),
-					   _mm_mul_ps(_mm_loadu_ps(S(3)), C3)))));
+						   _mm_mul_ps(_mm_loadu_ps(S(3)), C3)))));
 		#undef S
 	}
 	// Pack destination pixels.
@@ -605,31 +605,29 @@ bool TextureScalerCommon::IsEmptyOrFlat(const u32 *data, int pixels) const {
 	return true;
 }
 
-void TextureScalerCommon::ScaleAlways(u32 *out, u32 *src, int width, int height, int *scaledWidth, int *scaledHeight, int factor) {
+void TextureScalerCommon::ScaleAlways(u32 *out, u32 *src, int &width, int &height, int factor) {
 	if (IsEmptyOrFlat(src, width * height)) {
 		// This means it was a flat texture.  Vulkan wants the size up front, so we need to make it happen.
 		u32 pixel = *src;
 
-		*scaledWidth = width * factor;
-		*scaledHeight = height * factor;
-
-		size_t pixelCount = *scaledWidth * *scaledHeight;
+		width *= factor;
+		height *= factor;
 
 		// ABCD.  If A = D, and AB = CD, then they must all be equal (B = C, etc.)
 		if ((pixel & 0x000000FF) == (pixel >> 24) && (pixel & 0x0000FFFF) == (pixel >> 16)) {
-			memset(out, pixel & 0xFF, pixelCount * sizeof(u32));
+			memset(out, pixel & 0xFF, width * height * sizeof(u32));
 		} else {
 			// Let's hope this is vectorized.
-			for (int i = 0; i < pixelCount; ++i) {
+			for (int i = 0; i < width * height; ++i) {
 				out[i] = pixel;
 			}
 		}
 	} else {
-		ScaleInto(out, src, width, height, scaledWidth, scaledHeight, factor);
+		ScaleInto(out, src, width, height, factor);
 	}
 }
 
-bool TextureScalerCommon::ScaleInto(u32 *outputBuf, u32 *src, int width, int height, int *scaledWidth, int *scaledHeight, int factor) {
+bool TextureScalerCommon::ScaleInto(u32 *outputBuf, u32 *src, int &width, int &height, int factor) {
 #ifdef SCALING_MEASURE_TIME
 	double t_start = time_now_d();
 #endif
@@ -662,21 +660,21 @@ bool TextureScalerCommon::ScaleInto(u32 *outputBuf, u32 *src, int width, int hei
 	}
 
 	// update values accordingly
-	*scaledWidth = width * factor;
-	*scaledHeight = height * factor;
+	width *= factor;
+	height *= factor;
 
 #ifdef SCALING_MEASURE_TIME
-	if (*scaledWidth* *scaledHeight > 64 * 64 * factor*factor) {
+	if (width*height > 64 * 64 * factor*factor) {
 		double t = time_now_d() - t_start;
 		NOTICE_LOG(G3D, "TextureScaler: processed %9d pixels in %6.5lf seconds. (%9.2lf Mpixels/second)",
-			*scaledWidth * *scaledHeight, t, (*scaledWidth * *scaledHeight) / (t * 1000 * 1000));
+			width*height, t, (width*height) / (t * 1000 * 1000));
 	}
 #endif
 
 	return true;
 }
 
-bool TextureScalerCommon::Scale(u32* &data, int width, int height, int *scaledWidth, int *scaledHeight, int factor) {
+bool TextureScalerCommon::Scale(u32* &data, int &width, int &height, int factor) {
 	// prevent processing empty or flat textures (this happens a lot in some games)
 	// doesn't hurt the standard case, will be very quick for textures with actual texture
 	if (IsEmptyOrFlat(data, width*height)) {
@@ -687,7 +685,7 @@ bool TextureScalerCommon::Scale(u32* &data, int width, int height, int *scaledWi
 	bufOutput.resize(width * height * (factor * factor)); // used to store the upscaled image
 	u32 *outputBuf = bufOutput.data();
 
-	if (ScaleInto(outputBuf, data, width, height, scaledWidth, scaledHeight, factor)) {
+	if (ScaleInto(outputBuf, data, width, height, factor)) {
 		data = outputBuf;
 		return true;
 	}

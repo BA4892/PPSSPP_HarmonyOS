@@ -51,11 +51,14 @@ public:
 	void ForgetLastTexture() override {
 		lastBoundTexture = nullptr;
 	}
+	void InvalidateLastTexture() override {
+		lastBoundTexture = nullptr;
+	}
 
 	bool GetCurrentTextureDebug(GPUDebugBuffer &buffer, int level, bool *isFramebuffer) override;
 
-	void DeviceLost() override;
-	void DeviceRestore(Draw::DrawContext *draw) override;
+	void DeviceLost();
+	void DeviceRestore(Draw::DrawContext *draw);
 
 protected:
 	void BindTexture(TexCacheEntry *entry) override;

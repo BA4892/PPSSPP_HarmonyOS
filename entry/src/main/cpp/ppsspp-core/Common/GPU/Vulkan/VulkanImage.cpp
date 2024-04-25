@@ -5,7 +5,6 @@
 #include "Common/GPU/Vulkan/VulkanAlloc.h"
 #include "Common/GPU/Vulkan/VulkanImage.h"
 #include "Common/GPU/Vulkan/VulkanMemory.h"
-#include "Common/GPU/Vulkan/VulkanBarrier.h"
 #include "Common/StringUtils.h"
 
 using namespace PPSSPP_VK;
@@ -43,8 +42,7 @@ bool VulkanTexture::CreateDirect(VkCommandBuffer cmd, int w, int h, int depth, i
 		ERROR_LOG(G3D, "Can't create a zero-size VulkanTexture");
 		return false;
 	}
-	int maxDim = vulkan_->GetPhysicalDeviceProperties(0).properties.limits.maxImageDimension2D;
-	if (w > maxDim || h > maxDim) {
+	if (w > 4096 || h > 4096) {
 		ERROR_LOG(G3D, "Can't create a texture this large");
 		return false;
 	}
@@ -91,21 +89,14 @@ bool VulkanTexture::CreateDirect(VkCommandBuffer cmd, int w, int h, int depth, i
 	vulkan_->SetDebugName(image_, VK_OBJECT_TYPE_IMAGE, tag_);
 
 	// Write a command to transition the image to the requested layout, if it's not already that layout.
-	// TODO: We may generate mipmaps right after, so can't add to the end of frame batch. Well actually depending
-	// on the amount of mips we probably sometimes can..
-
 	if (initialLayout != VK_IMAGE_LAYOUT_UNDEFINED && initialLayout != VK_IMAGE_LAYOUT_PREINITIALIZED) {
-		VkPipelineStageFlags dstStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-		VkAccessFlagBits dstAccessFlags;
 		switch (initialLayout) {
 		case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
-			dstStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-			dstAccessFlags = VK_ACCESS_TRANSFER_WRITE_BIT;
-			break;
 		case VK_IMAGE_LAYOUT_GENERAL:
-			// We use this initial layout when we're about to write to the image using a compute shader, only.
-			dstStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-			dstAccessFlags = VK_ACCESS_SHADER_READ_BIT;
+			TransitionImageLayout2(cmd, image_, 0, numMips, 1, VK_IMAGE_ASPECT_COLOR_BIT,
+				VK_IMAGE_LAYOUT_UNDEFINED, initialLayout,
+				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+				0, VK_ACCESS_TRANSFER_WRITE_BIT);
 			break;
 		default:
 			// If you planned to use UploadMip, you want VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL. After the
@@ -113,10 +104,6 @@ bool VulkanTexture::CreateDirect(VkCommandBuffer cmd, int w, int h, int depth, i
 			_assert_(false);
 			break;
 		}
-		TransitionImageLayout2(cmd, image_, 0, numMips, 1, VK_IMAGE_ASPECT_COLOR_BIT,
-			VK_IMAGE_LAYOUT_UNDEFINED, initialLayout,
-			VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, dstStage,
-			0, dstAccessFlags);
 	}
 
 	// Create the view while we're at it.
@@ -137,12 +124,9 @@ bool VulkanTexture::CreateDirect(VkCommandBuffer cmd, int w, int h, int depth, i
 
 	res = vkCreateImageView(vulkan_->GetDevice(), &view_info, NULL, &view_);
 	if (res != VK_SUCCESS) {
-		ERROR_LOG(G3D, "vkCreateImageView failed: %s. Destroying image.", VulkanResultToString(res));
-		_assert_msg_(res == VK_ERROR_OUT_OF_HOST_MEMORY || res == VK_ERROR_OUT_OF_DEVICE_MEMORY || res == VK_ERROR_TOO_MANY_OBJECTS, "%d", (int)res);
-		vmaDestroyImage(vulkan_->Allocator(), image_, allocation_);
-		view_ = VK_NULL_HANDLE;
-		image_ = VK_NULL_HANDLE;
-		allocation_ = VK_NULL_HANDLE;
+		ERROR_LOG(G3D, "vkCreateImageView failed: %s", VulkanResultToString(res));
+		// This leaks the image.
+		_assert_(res == VK_ERROR_OUT_OF_HOST_MEMORY || res == VK_ERROR_OUT_OF_DEVICE_MEMORY || res == VK_ERROR_TOO_MANY_OBJECTS);
 		return false;
 	}
 	vulkan_->SetDebugName(view_, VK_OBJECT_TYPE_IMAGE_VIEW, tag_);
@@ -151,15 +135,15 @@ bool VulkanTexture::CreateDirect(VkCommandBuffer cmd, int w, int h, int depth, i
 	if (view_info.viewType == VK_IMAGE_VIEW_TYPE_2D) {
 		view_info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
 		res = vkCreateImageView(vulkan_->GetDevice(), &view_info, NULL, &arrayView_);
-		// Assume that if the above view creation succeeded, so will this.
-		_assert_msg_(res == VK_SUCCESS, "View creation failed: %d", (int)res);
+		_assert_(res == VK_SUCCESS);
 		vulkan_->SetDebugName(arrayView_, VK_OBJECT_TYPE_IMAGE_VIEW, tag_);
 	}
 
 	return true;
 }
 
-void VulkanTexture::CopyBufferToMipLevel(VkCommandBuffer cmd, TextureCopyBatch *copyBatch, int mip, int mipWidth, int mipHeight, int depthLayer, VkBuffer buffer, uint32_t offset, size_t rowLength) {
+// TODO: Batch these.
+void VulkanTexture::UploadMip(VkCommandBuffer cmd, int mip, int mipWidth, int mipHeight, int depthLayer, VkBuffer buffer, uint32_t offset, size_t rowLength) {
 	VkBufferImageCopy copy_region{};
 	copy_region.bufferOffset = offset;
 	copy_region.bufferRowLength = (uint32_t)rowLength;
@@ -173,23 +157,7 @@ void VulkanTexture::CopyBufferToMipLevel(VkCommandBuffer cmd, TextureCopyBatch *
 	copy_region.imageSubresource.baseArrayLayer = 0;
 	copy_region.imageSubresource.layerCount = 1;
 
-	_dbg_assert_(mip < numMips_);
-
-	if (!copyBatch->buffer) {
-		copyBatch->buffer = buffer;
-	} else if (copyBatch->buffer != buffer) {
-		// Need to flush the batch if this image isn't from the same buffer as the previous ones.
-		FinishCopyBatch(cmd, copyBatch);
-		copyBatch->buffer = buffer;
-	}
-	copyBatch->copies.push_back(copy_region);
-}
-
-void VulkanTexture::FinishCopyBatch(VkCommandBuffer cmd, TextureCopyBatch *copyBatch) {
-	if (!copyBatch->copies.empty()) {
-		vkCmdCopyBufferToImage(cmd, copyBatch->buffer, image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, (uint32_t)copyBatch->copies.size(), copyBatch->copies.data());
-		copyBatch->copies.clear();
-	}
+	vkCmdCopyBufferToImage(cmd, buffer, image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy_region);
 }
 
 void VulkanTexture::ClearMip(VkCommandBuffer cmd, int mip, uint32_t value) {
@@ -211,29 +179,24 @@ void VulkanTexture::GenerateMips(VkCommandBuffer cmd, int firstMipToGenerate, bo
 	_assert_msg_(firstMipToGenerate > 0, "Cannot generate the first level");
 	_assert_msg_(firstMipToGenerate < numMips_, "Can't generate levels beyond storage");
 
-	VulkanBarrierBatch batch;
 	// Transition the pre-set levels to GENERAL.
+	TransitionImageLayout2(cmd, image_, 0, firstMipToGenerate, 1, VK_IMAGE_ASPECT_COLOR_BIT,
+		fromCompute ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		VK_IMAGE_LAYOUT_GENERAL,
+		fromCompute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT, 
+		VK_PIPELINE_STAGE_TRANSFER_BIT,
+		fromCompute ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_TRANSFER_WRITE_BIT,
+		VK_ACCESS_TRANSFER_READ_BIT);
 
-	VkImageMemoryBarrier *barrier = batch.Add(image_,
-		fromCompute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT,
-		VK_PIPELINE_STAGE_TRANSFER_BIT, 0);
-	barrier->oldLayout = fromCompute ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	barrier->newLayout = VK_IMAGE_LAYOUT_GENERAL;
-	barrier->srcAccessMask = fromCompute ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_TRANSFER_WRITE_BIT;
-	barrier->dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-	barrier->subresourceRange.levelCount = firstMipToGenerate;
-
-	barrier = batch.Add(image_,
+	// Do the same with the uninitialized levels.
+	TransitionImageLayout2(cmd, image_, firstMipToGenerate, numMips_ - firstMipToGenerate, 1,
+		VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_UNDEFINED,
+		VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-		VK_PIPELINE_STAGE_TRANSFER_BIT, 0);
-	barrier->subresourceRange.baseMipLevel = firstMipToGenerate;
-	barrier->subresourceRange.levelCount = numMips_ - firstMipToGenerate;
-	barrier->oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-	barrier->newLayout = VK_IMAGE_LAYOUT_GENERAL;
-	barrier->srcAccessMask = 0;
-	barrier->dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-
-	batch.Flush(cmd);
+		VK_PIPELINE_STAGE_TRANSFER_BIT,
+		0,
+		VK_ACCESS_TRANSFER_WRITE_BIT);
 
 	// Now we can blit and barrier the whole pipeline.
 	for (int mip = firstMipToGenerate; mip < numMips_; mip++) {
@@ -259,45 +222,19 @@ void VulkanTexture::GenerateMips(VkCommandBuffer cmd, int firstMipToGenerate, bo
 
 		vkCmdBlitImage(cmd, image_, VK_IMAGE_LAYOUT_GENERAL, image_, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_LINEAR);
 
-		barrier = batch.Add(image_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0);
-		barrier->subresourceRange.baseMipLevel = mip;
-		barrier->oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-		barrier->newLayout = VK_IMAGE_LAYOUT_GENERAL;
-		barrier->srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-		barrier->dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-		batch.Flush(cmd);
+		TransitionImageLayout2(cmd, image_, mip, 1, 1, VK_IMAGE_ASPECT_COLOR_BIT,
+			VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+			VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
 	}
 }
 
 void VulkanTexture::EndCreate(VkCommandBuffer cmd, bool vertexTexture, VkPipelineStageFlags prevStage, VkImageLayout layout) {
-	VulkanBarrierBatch batch;
-	VkImageMemoryBarrier *barrier = batch.Add(image_, prevStage, vertexTexture ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0);
-	barrier->subresourceRange.levelCount = numMips_;
-	barrier->oldLayout = layout;
-	barrier->newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	barrier->srcAccessMask = prevStage == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_TRANSFER_WRITE_BIT;
-	barrier->dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-	batch.Flush(cmd);
-}
-
-void VulkanTexture::PrepareForTransferDst(VkCommandBuffer cmd, int levels) {
-	VulkanBarrierBatch batch;
-	VkImageMemoryBarrier *barrier = batch.Add(image_, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0);
-	barrier->subresourceRange.levelCount = levels;
-	barrier->srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-	barrier->dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-	barrier->oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	barrier->newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	batch.Flush(cmd);
-}
-
-void VulkanTexture::RestoreAfterTransferDst(int levels, VulkanBarrierBatch *barriers) {
-	VkImageMemoryBarrier *barrier = barriers->Add(image_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0);
-	barrier->subresourceRange.levelCount = levels;
-	barrier->srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-	barrier->dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-	barrier->oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	barrier->newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	TransitionImageLayout2(cmd, image_, 0, numMips_, 1,
+		VK_IMAGE_ASPECT_COLOR_BIT,
+		layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		prevStage, vertexTexture ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+		prevStage == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
 }
 
 VkImageView VulkanTexture::CreateViewForMip(int mip) {

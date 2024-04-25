@@ -29,15 +29,6 @@ PipelineManagerVulkan::PipelineManagerVulkan(VulkanContext *vulkan) : pipelines_
 }
 
 PipelineManagerVulkan::~PipelineManagerVulkan() {
-	// Block on all pipelines to make sure any background compiles are done.
-	// This is very important to do before we start trying to tear down the shaders - otherwise, we might
-	// be deleting shaders before queued pipeline creations that use them are performed.
-	pipelines_.Iterate([&](const VulkanPipelineKey &key, VulkanPipeline *value) {
-		if (value->pipeline) {
-			value->pipeline->BlockUntilCompiled();
-		}
-	});
-
 	Clear();
 	if (pipelineCache_ != VK_NULL_HANDLE)
 		vulkan_->Delete().QueueDeletePipelineCache(pipelineCache_);
@@ -134,7 +125,7 @@ static int SetupVertexAttribs(VkVertexInputAttributeDescription attrs[], const D
 		VertexAttribSetup(&attrs[count++], decFmt.nrmfmt, decFmt.nrmoff, PspAttributeLocation::NORMAL);
 	}
 	// Position is always there.
-	VertexAttribSetup(&attrs[count++], DecVtxFormat::PosFmt(), decFmt.posoff, PspAttributeLocation::POSITION);
+	VertexAttribSetup(&attrs[count++], decFmt.posfmt, decFmt.posoff, PspAttributeLocation::POSITION);
 	return count;
 }
 
@@ -166,7 +157,7 @@ static bool UsesBlendConstant(int factor) {
 	}
 }
 
-static std::string CutFromMain(const std::string &str) {
+static std::string CutFromMain(std::string str) {
 	std::vector<std::string> lines;
 	SplitString(str, '\n', lines);
 
@@ -187,31 +178,12 @@ static std::string CutFromMain(const std::string &str) {
 }
 
 static VulkanPipeline *CreateVulkanPipeline(VulkanRenderManager *renderManager, VkPipelineCache pipelineCache,
-	VKRPipelineLayout *layout, PipelineFlags pipelineFlags, VkSampleCountFlagBits sampleCount, const VulkanPipelineRasterStateKey &key,
-	const DecVtxFormat *decFmt, VulkanVertexShader *vs, VulkanFragmentShader *fs, VulkanGeometryShader *gs, bool useHwTransform, u32 variantBitmask, bool cacheLoad) {
-	_assert_(fs && vs);
-
-	if (!fs || !fs->GetModule()) {
-		ERROR_LOG(G3D, "Fragment shader missing in CreateVulkanPipeline");
-		return nullptr;
-	}
-	if (!vs || !vs->GetModule()) {
-		ERROR_LOG(G3D, "Vertex shader missing in CreateVulkanPipeline");
-		return nullptr;
-	}
-	if (gs && !gs->GetModule()) {
-		ERROR_LOG(G3D, "Geometry shader missing in CreateVulkanPipeline");
-		return nullptr;
-	}
-
+	VkPipelineLayout layout, PipelineFlags pipelineFlags, VkSampleCountFlagBits sampleCount, const VulkanPipelineRasterStateKey &key,
+	const DecVtxFormat *decFmt, VulkanVertexShader *vs, VulkanFragmentShader *fs, VulkanGeometryShader *gs, bool useHwTransform, u32 variantBitmask) {
 	VulkanPipeline *vulkanPipeline = new VulkanPipeline();
 	vulkanPipeline->desc = new VKRGraphicsPipelineDesc();
 	VKRGraphicsPipelineDesc *desc = vulkanPipeline->desc;
 	desc->pipelineCache = pipelineCache;
-
-	desc->fragmentShader = fs->GetModule();
-	desc->vertexShader = vs->GetModule();
-	desc->geometryShader = gs ? gs->GetModule() : nullptr;
 
 	PROFILE_THIS_SCOPE("pipelinebuild");
 	bool useBlendConstant = false;
@@ -285,14 +257,15 @@ static VulkanPipeline *CreateVulkanPipeline(VulkanRenderManager *renderManager, 
 	rs.polygonMode = VK_POLYGON_MODE_FILL;
 	rs.depthClampEnable = key.depthClampEnable;
 
+	desc->fragmentShader = fs->GetModule();
+	desc->vertexShader = vs->GetModule();
+	desc->geometryShader = gs ? gs->GetModule() : nullptr;
 	desc->fragmentShaderSource = fs->GetShaderString(SHADER_STRING_SOURCE_CODE);
 	desc->vertexShaderSource = vs->GetShaderString(SHADER_STRING_SOURCE_CODE);
 	if (gs) {
 		desc->geometryShaderSource = gs->GetShaderString(SHADER_STRING_SOURCE_CODE);
 	}
 
-	_dbg_assert_(key.topology != VK_PRIMITIVE_TOPOLOGY_POINT_LIST);
-	_dbg_assert_(key.topology != VK_PRIMITIVE_TOPOLOGY_LINE_LIST);
 	desc->topology = (VkPrimitiveTopology)key.topology;
 
 	int vertexStride = 0;
@@ -303,7 +276,7 @@ static VulkanPipeline *CreateVulkanPipeline(VulkanRenderManager *renderManager, 
 		attributeCount = SetupVertexAttribs(attrs, *decFmt);
 		vertexStride = decFmt->stride;
 	} else {
-		bool needsUV = true;
+		bool needsUV = vs->GetID().Bit(VS_BIT_DO_TEXTURE);
 		bool needsColor1 = vs->GetID().Bit(VS_BIT_LMODE);
 		attributeCount = SetupVertexAttribsPretransformed(attrs, needsUV, needsColor1, true);
 		vertexStride = (int)sizeof(TransformedVertex);
@@ -335,7 +308,7 @@ static VulkanPipeline *CreateVulkanPipeline(VulkanRenderManager *renderManager, 
 	tag = FragmentShaderDesc(fs->GetID()) + " VS " + VertexShaderDesc(vs->GetID());
 #endif
 
-	VKRGraphicsPipeline *pipeline = renderManager->CreateGraphicsPipeline(desc, pipelineFlags, variantBitmask, sampleCount, cacheLoad, tag.c_str());
+	VKRGraphicsPipeline *pipeline = renderManager->CreateGraphicsPipeline(desc, pipelineFlags, variantBitmask, sampleCount, tag.c_str());
 
 	vulkanPipeline->pipeline = pipeline;
 	if (useBlendConstant) {
@@ -351,7 +324,7 @@ static VulkanPipeline *CreateVulkanPipeline(VulkanRenderManager *renderManager, 
 	return vulkanPipeline;
 }
 
-VulkanPipeline *PipelineManagerVulkan::GetOrCreatePipeline(VulkanRenderManager *renderManager, VKRPipelineLayout *layout, const VulkanPipelineRasterStateKey &rasterKey, const DecVtxFormat *decFmt, VulkanVertexShader *vs, VulkanFragmentShader *fs, VulkanGeometryShader *gs, bool useHwTransform, u32 variantBitmask, int multiSampleLevel, bool cacheLoad) {
+VulkanPipeline *PipelineManagerVulkan::GetOrCreatePipeline(VulkanRenderManager *renderManager, VkPipelineLayout layout, const VulkanPipelineRasterStateKey &rasterKey, const DecVtxFormat *decFmt, VulkanVertexShader *vs, VulkanFragmentShader *fs, VulkanGeometryShader *gs, bool useHwTransform, u32 variantBitmask, int multiSampleLevel) {
 	if (!pipelineCache_) {
 		VkPipelineCacheCreateInfo pc{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
 		VkResult res = vkCreatePipelineCache(vulkan_->GetDevice(), &pc, nullptr, &pipelineCache_);
@@ -367,12 +340,14 @@ VulkanPipeline *PipelineManagerVulkan::GetOrCreatePipeline(VulkanRenderManager *
 	key.gShader = gs ? gs->GetModule() : VK_NULL_HANDLE;
 	key.vtxFmtId = useHwTransform ? decFmt->id : 0;
 
-	VulkanPipeline *pipeline;
-	if (pipelines_.Get(key, &pipeline)) {
-		return pipeline;
-	}
+	auto iter = pipelines_.Get(key);
+	if (iter)
+		return iter;
 
 	PipelineFlags pipelineFlags = (PipelineFlags)0;
+	if (fs->Flags() & FragmentShaderFlags::INPUT_ATTACHMENT) {
+		pipelineFlags |= PipelineFlags::USES_INPUT_ATTACHMENT;
+	}
 	if (fs->Flags() & FragmentShaderFlags::USES_DISCARD) {
 		pipelineFlags |= PipelineFlags::USES_DISCARD;
 	}
@@ -382,11 +357,9 @@ VulkanPipeline *PipelineManagerVulkan::GetOrCreatePipeline(VulkanRenderManager *
 
 	VkSampleCountFlagBits sampleCount = MultiSampleLevelToFlagBits(multiSampleLevel);
 
-	pipeline = CreateVulkanPipeline(
+	VulkanPipeline *pipeline = CreateVulkanPipeline(
 		renderManager, pipelineCache_, layout, pipelineFlags, sampleCount,
-		rasterKey, decFmt, vs, fs, gs, useHwTransform, variantBitmask, cacheLoad);
-
-	// If the above failed, we got a null pipeline. We still insert it to keep track.
+		rasterKey, decFmt, vs, fs, gs, useHwTransform, variantBitmask);
 	pipelines_.Insert(key, pipeline);
 
 	// Don't return placeholder null pipelines.
@@ -402,7 +375,6 @@ std::vector<std::string> PipelineManagerVulkan::DebugGetObjectIDs(DebugShaderTyp
 	switch (type) {
 	case SHADER_TYPE_PIPELINE:
 	{
-		ids.reserve(pipelines_.size());
 		pipelines_.Iterate([&](const VulkanPipelineKey &key, VulkanPipeline *value) {
 			std::string id;
 			key.ToString(&id);
@@ -417,10 +389,10 @@ std::vector<std::string> PipelineManagerVulkan::DebugGetObjectIDs(DebugShaderTyp
 }
 
 static const char *const topologies[8] = {
-	"POINTS",
-	"LINES",
+	"POINTLIST",
+	"LINELIST",
 	"LINESTRIP",
-	"TRIS",
+	"TRILIST",
 	"TRISTRIP",
 	"TRIFAN",
 };
@@ -428,7 +400,7 @@ static const char *const topologies[8] = {
 static const char *const blendOps[8] = {
 	"ADD",
 	"SUB",
-	"RSUB",
+	"REVSUB",
 	"MIN",
 	"MAX",
 };
@@ -466,9 +438,9 @@ static const char *const logicOps[] = {
 static const char *const stencilOps[8] = {
 	"KEEP",
 	"ZERO",
-	"REPL",
-	"INC_SAT",
-	"DEC_SAT",
+	"REPLACE",
+	"INC_CLAMP",
+	"DEC_CLAMP",
 	"INVERT",
 	"INC_WRAP",
 	"DEC_WRAP",
@@ -477,127 +449,104 @@ static const char *const stencilOps[8] = {
 static const char *const blendFactors[19] = {
 	"ZERO",
 	"ONE",
-	"SRC_COL",
-	"INV_SRC_COL",
-	"DST_COL",
-	"INV_DST_COL",
-	"SRC_A",
-	"INV_SRC_A",
-	"DST_A",
-	"INV_DST_A",
-	"CONSTANT_COL",
-	"INV_CONST_COL",
-	"CONSTANT_A",
-	"INV_CONST_A",
-	"SRC_A_SAT",
-	"SRC1_COL",
-	"INV_SRC1_COL",
-	"SRC1_A",
-	"INV_SRC1_A",
+	"SRC_COLOR",
+	"ONE_MINUS_SRC_COLOR",
+	"DST_COLOR",
+	"ONE_MINUS_DST_COLOR",
+	"SRC_ALPHA",
+	"ONE_MINUS_SRC_ALPHA",
+	"DST_ALPHA",
+	"ONE_MINUS_DST_ALPHA",
+	"CONSTANT_COLOR",
+	"ONE_MINUS_CONSTANT_COLOR",
+	"CONSTANT_ALPHA",
+	"ONE_MINUS_CONSTANT_ALPHA",
+	"SRC_ALPHA_SATURATE",
+	"SRC1_COLOR",
+	"ONE_MINUS_SRC1_COLOR",
+	"SRC1_ALPHA",
+	"ONE_MINUS_SRC1_ALPHA",
 };
 
-std::string PipelineManagerVulkan::DebugGetObjectString(const std::string &id, DebugShaderType type, DebugShaderStringType stringType, ShaderManagerVulkan *shaderManager) {
+std::string PipelineManagerVulkan::DebugGetObjectString(std::string id, DebugShaderType type, DebugShaderStringType stringType) {
 	if (type != SHADER_TYPE_PIPELINE)
 		return "N/A";
 
 	VulkanPipelineKey pipelineKey;
 	pipelineKey.FromString(id);
 
-	VulkanPipeline *pipeline;
-	if (!pipelines_.Get(pipelineKey, &pipeline)) {
+	VulkanPipeline *pipeline = pipelines_.Get(pipelineKey);
+	if (!pipeline) {
 		return "N/A (missing)";
 	}
-	_assert_(pipeline != nullptr);
 	u32 variants = pipeline->GetVariantsBitmask();
 
-	std::string keyDescription = pipelineKey.GetDescription(stringType, shaderManager);
+	std::string keyDescription = pipelineKey.GetDescription(stringType);
 	return StringFromFormat("%s. v: %08x", keyDescription.c_str(), variants);
 }
 
-std::string VulkanPipelineKey::GetRasterStateDesc(bool lineBreaks) const {
-	std::stringstream str;
-	str << topologies[raster.topology] << " ";
-	if (useHWTransform) {
-		str << "HWX ";
-	}
-	if (vtxFmtId) {
-		str << "Vfmt(" << StringFromFormat("%08x", vtxFmtId) << ") ";  // TODO: Format nicer.
-	} else {
-		str << "SWX ";
-	}
-	if (lineBreaks) str << std::endl;
-	if (raster.blendEnable) {
-		str << "Blend(C:" << blendOps[raster.blendOpColor] << "/"
-			<< blendFactors[raster.srcColor] << ":" << blendFactors[raster.destColor] << " ";
-		if (raster.blendOpAlpha != VK_BLEND_OP_ADD ||
-			raster.srcAlpha != VK_BLEND_FACTOR_ONE ||
-			raster.destAlpha != VK_BLEND_FACTOR_ZERO) {
-			str << "A:" << blendOps[raster.blendOpAlpha] << "/"
-				<< blendFactors[raster.srcColor] << ":" << blendFactors[raster.destColor] << " ";
-		}
-		str << ") ";
-		if (lineBreaks) str << std::endl;
-	}
-	if (raster.colorWriteMask != 0xF) {
-		str << "Mask(";
-		for (int i = 0; i < 4; i++) {
-			if (raster.colorWriteMask & (1 << i)) {
-				str << "RGBA"[i];
-			} else {
-				str << "_";
-			}
-		}
-		str << ") ";
-		if (lineBreaks) str << std::endl;
-	}
-	if (raster.depthTestEnable) {
-		str << "Z(";
-		if (raster.depthWriteEnable)
-			str << "W, ";
-		if (raster.depthCompareOp)
-			str << compareOps[raster.depthCompareOp & 7];
-		str << ") ";
-		if (lineBreaks) str << std::endl;
-	}
-	if (raster.stencilTestEnable) {
-		str << "Stenc(";
-		str << compareOps[raster.stencilCompareOp & 7] << " ";
-		str << stencilOps[raster.stencilPassOp & 7] << "/";
-		str << stencilOps[raster.stencilFailOp & 7] << "/";
-		str << stencilOps[raster.stencilDepthFailOp & 7];
-		str << ") ";
-		if (lineBreaks) str << std::endl;
-	}
-	if (raster.logicOpEnable) {
-		str << "Logic(" << logicOps[raster.logicOp & 15] << ") ";
-		if (lineBreaks) str << std::endl;
-	}
-	return str.str();
-}
-
-std::string VulkanPipelineKey::GetDescription(DebugShaderStringType stringType, ShaderManagerVulkan *shaderManager) const {
+std::string VulkanPipelineKey::GetDescription(DebugShaderStringType stringType) const {
 	switch (stringType) {
 	case SHADER_STRING_SHORT_DESC:
-		// Just show the raster state. Also show brief VS/FS IDs?
-		return GetRasterStateDesc(false);
-
-	case SHADER_STRING_SOURCE_CODE:
 	{
-		// More detailed description of all the parts of the pipeline.
-		VkShaderModule fsModule = this->fShader->BlockUntilReady();
-		VkShaderModule vsModule = this->vShader->BlockUntilReady();
-		VkShaderModule gsModule = this->gShader ? this->gShader->BlockUntilReady() : VK_NULL_HANDLE;
-
 		std::stringstream str;
-		str << "VS: " << VertexShaderDesc(shaderManager->GetVertexShaderFromModule(vsModule)->GetID()) << std::endl;
-		str << "FS: " << FragmentShaderDesc(shaderManager->GetFragmentShaderFromModule(fsModule)->GetID()) << std::endl;
-		if (gsModule) {
-			str << "GS: " << GeometryShaderDesc(shaderManager->GetGeometryShaderFromModule(gsModule)->GetID()) << std::endl;
+		str << topologies[raster.topology] << " ";
+		if (raster.blendEnable) {
+			str << "Blend(C:" << blendOps[raster.blendOpColor] << "/"
+				<< blendFactors[raster.srcColor] << ":" << blendFactors[raster.destColor] << " ";
+			if (raster.blendOpAlpha != VK_BLEND_OP_ADD ||
+				raster.srcAlpha != VK_BLEND_FACTOR_ONE ||
+				raster.destAlpha != VK_BLEND_FACTOR_ZERO) {
+				str << "A:" << blendOps[raster.blendOpAlpha] << "/"
+					<< blendFactors[raster.srcColor] << ":" << blendFactors[raster.destColor] << " ";
+			}
+			str << ") ";
 		}
-		str << GetRasterStateDesc(true);
+		if (raster.colorWriteMask != 0xF) {
+			str << "Mask(";
+			for (int i = 0; i < 4; i++) {
+				if (raster.colorWriteMask & (1 << i)) {
+					str << "RGBA"[i];
+				} else {
+					str << "_";
+				}
+			}
+			str << ") ";
+		}
+		if (raster.depthTestEnable) {
+			str << "Depth(";
+			if (raster.depthWriteEnable)
+				str << "W, ";
+			if (raster.depthCompareOp)
+				str << compareOps[raster.depthCompareOp & 7];
+			str << ") ";
+		}
+		if (raster.stencilTestEnable) {
+			str << "Stencil(";
+			str << compareOps[raster.stencilCompareOp & 7] << " ";
+			str << stencilOps[raster.stencilPassOp & 7] << "/";
+			str << stencilOps[raster.stencilFailOp & 7] << "/";
+			str << stencilOps[raster.stencilDepthFailOp& 7];
+			str << ") ";
+		}
+		if (raster.logicOpEnable) {
+			str << "Logic(" << logicOps[raster.logicOp & 15] << ") ";
+		}
+		if (useHWTransform) {
+			str << "HWX ";
+		}
+		if (vtxFmtId) {
+			str << "V(" << StringFromFormat("%08x", vtxFmtId) << ") ";  // TODO: Format nicer.
+		} else {
+			str << "SWX ";
+		}
 		return str.str();
 	}
 
+	case SHADER_STRING_SOURCE_CODE:
+	{
+		return "N/A";
+	}
 	default:
 		return "N/A";
 	}
@@ -645,7 +594,7 @@ void PipelineManagerVulkan::SavePipelineCache(FILE *file, bool saveRawPipelineCa
 			fwrite(&size, sizeof(size), 1, file);
 			return;
 		}
-		auto buffer = std::make_unique<uint8_t[]>(dataSize);
+		std::unique_ptr<uint8_t[]> buffer(new uint8_t[dataSize]);
 		vkGetPipelineCacheData(vulkan_->GetDevice(), pipelineCache_, &dataSize, buffer.get());
 		size = (uint32_t)dataSize;
 		fwrite(&size, sizeof(size), 1, file);
@@ -677,7 +626,6 @@ void PipelineManagerVulkan::SavePipelineCache(FILE *file, bool saveRawPipelineCa
 			failed = true;
 			return;
 		}
-		_dbg_assert_(pkey.raster.topology != VK_PRIMITIVE_TOPOLOGY_POINT_LIST && pkey.raster.topology != VK_PRIMITIVE_TOPOLOGY_LINE_LIST);
 		StoredVulkanPipelineKey key{};
 		key.raster = pkey.raster;
 		key.useHWTransform = pkey.useHWTransform;
@@ -719,9 +667,11 @@ void PipelineManagerVulkan::SavePipelineCache(FILE *file, bool saveRawPipelineCa
 	}
 }
 
-bool PipelineManagerVulkan::LoadPipelineCache(FILE *file, bool loadRawPipelineCache, ShaderManagerVulkan *shaderManager, Draw::DrawContext *drawContext, VKRPipelineLayout *layout, int multiSampleLevel) {
+bool PipelineManagerVulkan::LoadPipelineCache(FILE *file, bool loadRawPipelineCache, ShaderManagerVulkan *shaderManager, Draw::DrawContext *drawContext, VkPipelineLayout layout, int multiSampleLevel) {
 	VulkanRenderManager *rm = (VulkanRenderManager *)drawContext->GetNativeObject(Draw::NativeObject::RENDER_MANAGER);
 	VulkanQueueRunner *queueRunner = rm->GetQueueRunner();
+
+	cancelCache_ = false;
 
 	uint32_t size = 0;
 	if (loadRawPipelineCache) {
@@ -732,7 +682,7 @@ bool PipelineManagerVulkan::LoadPipelineCache(FILE *file, bool loadRawPipelineCa
 			WARN_LOG(G3D, "Zero-sized Vulkan pipeline cache.");
 			return true;
 		}
-		auto buffer = std::make_unique<uint8_t[]>(size);
+		std::unique_ptr<uint8_t[]> buffer(new uint8_t[size]);
 		success = fread(buffer.get(), 1, size, file) == size;
 		// Verify header.
 		VkPipelineCacheHeader *header = (VkPipelineCacheHeader *)buffer.get();
@@ -781,7 +731,7 @@ bool PipelineManagerVulkan::LoadPipelineCache(FILE *file, bool loadRawPipelineCa
 	int pipelineCreateFailCount = 0;
 	int shaderFailCount = 0;
 	for (uint32_t i = 0; i < size; i++) {
-		if (failed) {
+		if (failed || cancelCache_) {
 			break;
 		}
 		StoredVulkanPipelineKey key;
@@ -790,12 +740,6 @@ bool PipelineManagerVulkan::LoadPipelineCache(FILE *file, bool loadRawPipelineCa
 			ERROR_LOG(G3D, "Truncated Vulkan pipeline cache file, stopping.");
 			break;
 		}
-
-		if (key.raster.topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST || key.raster.topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST) {
-			WARN_LOG(G3D, "Bad raster key in cache, ignoring");
-			continue;
-		}
-
 		VulkanVertexShader *vs = shaderManager->GetVertexShaderFromID(key.vShaderID);
 		VulkanFragmentShader *fs = shaderManager->GetFragmentShaderFromID(key.fShaderID);
 		VulkanGeometryShader *gs = shaderManager->GetGeometryShaderFromID(key.gShaderID);
@@ -807,7 +751,6 @@ bool PipelineManagerVulkan::LoadPipelineCache(FILE *file, bool loadRawPipelineCa
 		}
 
 		// Avoid creating multisampled shaders if it's not enabled, as that results in an invalid combination.
-		// Note that variantsToBuild is NOT directly a RenderPassType! instead, it's a collection of (1 << RenderPassType).
 		u32 variantsToBuild = key.variants;
 		if (multiSampleLevel == 0) {
 			for (u32 i = 0; i < (int)RenderPassType::TYPE_COUNT; i++) {
@@ -820,7 +763,7 @@ bool PipelineManagerVulkan::LoadPipelineCache(FILE *file, bool loadRawPipelineCa
 		DecVtxFormat fmt;
 		fmt.InitializeFromID(key.vtxFmtId);
 		VulkanPipeline *pipeline = GetOrCreatePipeline(
-			rm, layout, key.raster, key.useHWTransform ? &fmt : 0, vs, fs, gs, key.useHWTransform, variantsToBuild, multiSampleLevel, true);
+			rm, layout, key.raster, key.useHWTransform ? &fmt : 0, vs, fs, gs, key.useHWTransform, variantsToBuild, multiSampleLevel);
 		if (!pipeline) {
 			pipelineCreateFailCount += 1;
 		}
@@ -831,4 +774,8 @@ bool PipelineManagerVulkan::LoadPipelineCache(FILE *file, bool loadRawPipelineCa
 	NOTICE_LOG(G3D, "Recreated Vulkan pipeline cache (%d pipelines, %d failed).", (int)size, pipelineCreateFailCount);
 	// We just ignore any failures.
 	return true;
+}
+
+void PipelineManagerVulkan::CancelCache() {
+	cancelCache_ = true;
 }

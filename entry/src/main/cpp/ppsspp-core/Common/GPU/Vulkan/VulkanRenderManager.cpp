@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <cstdint>
 
-#include <map>
 #include <sstream>
 
 #include "Common/Log.h"
@@ -12,7 +11,6 @@
 #include "Common/GPU/Vulkan/VulkanContext.h"
 #include "Common/GPU/Vulkan/VulkanRenderManager.h"
 
-#include "Common/LogReporting.h"
 #include "Common/Thread/ThreadUtil.h"
 #include "Common/VR/PPSSPPVR.h"
 
@@ -29,11 +27,7 @@
 using namespace PPSSPP_VK;
 
 // renderPass is an example of the "compatibility class" or RenderPassType type.
-bool VKRGraphicsPipeline::Create(VulkanContext *vulkan, VkRenderPass compatibleRenderPass, RenderPassType rpType, VkSampleCountFlagBits sampleCount, double scheduleTime, int countToCompile) {
-	// Good torture test to test the shutdown-while-precompiling-shaders issue on PC where it's normally
-	// hard to catch because shaders compile so fast.
-	// sleep_ms(200);
-
+bool VKRGraphicsPipeline::Create(VulkanContext *vulkan, VkRenderPass compatibleRenderPass, RenderPassType rpType, VkSampleCountFlagBits sampleCount) {
 	bool multisample = RenderPassTypeHasMultisample(rpType);
 	if (multisample) {
 		if (sampleCount_ != VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM) {
@@ -43,14 +37,6 @@ bool VKRGraphicsPipeline::Create(VulkanContext *vulkan, VkRenderPass compatibleR
 		}
 	}
 
-	// Sanity check.
-	// Seen in crash reports from PowerVR GE8320, presumably we failed creating some shader modules.
-	if (!desc->vertexShader || !desc->fragmentShader) {
-		ERROR_LOG(G3D, "Failed creating graphics pipeline - missing vs/fs shader module pointers!");
-		pipeline[(size_t)rpType]->Post(VK_NULL_HANDLE);
-		return false;
-	}
-
 	// Fill in the last part of the desc since now it's time to block.
 	VkShaderModule vs = desc->vertexShader->BlockUntilReady();
 	VkShaderModule fs = desc->fragmentShader->BlockUntilReady();
@@ -58,13 +44,13 @@ bool VKRGraphicsPipeline::Create(VulkanContext *vulkan, VkRenderPass compatibleR
 
 	if (!vs || !fs || (!gs && desc->geometryShader)) {
 		ERROR_LOG(G3D, "Failed creating graphics pipeline - missing shader modules");
-		pipeline[(size_t)rpType]->Post(VK_NULL_HANDLE);
+		// We're kinda screwed here?
 		return false;
 	}
 
 	if (!compatibleRenderPass) {
-		ERROR_LOG(G3D, "Failed creating graphics pipeline - compatible render pass was nullptr");
-		pipeline[(size_t)rpType]->Post(VK_NULL_HANDLE);
+		ERROR_LOG(G3D, "Failed creating graphics pipeline - compatible render pass was null");
+		// We're kinda screwed here?
 		return false;
 	}
 
@@ -116,7 +102,7 @@ bool VKRGraphicsPipeline::Create(VulkanContext *vulkan, VkRenderPass compatibleR
 	pipe.pDynamicState = &desc->ds;
 	pipe.pInputAssemblyState = &inputAssembly;
 	pipe.pMultisampleState = &ms;
-	pipe.layout = desc->pipelineLayout->pipelineLayout;
+	pipe.layout = desc->pipelineLayout;
 	pipe.basePipelineHandle = VK_NULL_HANDLE;
 	pipe.basePipelineIndex = 0;
 	pipe.subpass = 0;
@@ -124,17 +110,12 @@ bool VKRGraphicsPipeline::Create(VulkanContext *vulkan, VkRenderPass compatibleR
 	double start = time_now_d();
 	VkPipeline vkpipeline;
 	VkResult result = vkCreateGraphicsPipelines(vulkan->GetDevice(), desc->pipelineCache, 1, &pipe, nullptr, &vkpipeline);
-
-	double now = time_now_d();
-	double taken_ms_since_scheduling = (now - scheduleTime) * 1000.0;
-	double taken_ms = (now - start) * 1000.0;
+	double taken_ms = (time_now_d() - start) * 1000.0;
 
 	if (taken_ms < 0.1) {
-		DEBUG_LOG(G3D, "Pipeline (x/%d) time on %s: %0.2f ms, %0.2f ms since scheduling (fast) rpType: %04x sampleBits: %d (%s)",
-			countToCompile, GetCurrentThreadName(), taken_ms, taken_ms_since_scheduling, (u32)rpType, (u32)sampleCount, tag_.c_str());
+		DEBUG_LOG(G3D, "Pipeline creation time: %0.2f ms (fast) rpType: %08x sampleBits: %d\n(%s)", taken_ms, (u32)rpType, (u32)sampleCount, tag_.c_str());
 	} else {
-		INFO_LOG(G3D, "Pipeline (x/%d) time on %s: %0.2f ms, %0.2f ms since scheduling  rpType: %04x sampleBits: %d (%s)",
-			countToCompile, GetCurrentThreadName(), taken_ms, taken_ms_since_scheduling, (u32)rpType, (u32)sampleCount, tag_.c_str());
+		INFO_LOG(G3D, "Pipeline creation time: %0.2f ms  rpType: %08x sampleBits: %d\n(%s)", taken_ms, (u32)rpType, (u32)sampleCount, tag_.c_str());
 	}
 
 	bool success = true;
@@ -180,39 +161,10 @@ void VKRGraphicsPipeline::DestroyVariants(VulkanContext *vulkan, bool msaaOnly) 
 	sampleCount_ = VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM;
 }
 
-void VKRGraphicsPipeline::DestroyVariantsInstant(VkDevice device) {
-	for (size_t i = 0; i < (size_t)RenderPassType::TYPE_COUNT; i++) {
-		if (pipeline[i]) {
-			vkDestroyPipeline(device, pipeline[i]->BlockUntilReady(), nullptr);
-			delete pipeline[i];
-			pipeline[i] = nullptr;
-		}
-	}
-}
-
-VKRGraphicsPipeline::~VKRGraphicsPipeline() {
-	// This is called from the callbacked queued in QueueForDeletion.
-	// When we reach here, we should already be empty, so let's assert on that.
-	for (size_t i = 0; i < (size_t)RenderPassType::TYPE_COUNT; i++) {
-		_assert_(!pipeline[i]);
-	}
-	if (desc)
-		desc->Release();
-}
-
-void VKRGraphicsPipeline::BlockUntilCompiled() {
-	for (size_t i = 0; i < (size_t)RenderPassType::TYPE_COUNT; i++) {
-		if (pipeline[i]) {
-			pipeline[i]->BlockUntilReady();
-		}
-	}
-}
-
 void VKRGraphicsPipeline::QueueForDeletion(VulkanContext *vulkan) {
-	// Can't destroy variants here, the pipeline still lives for a while.
-	vulkan->Delete().QueueCallback([](VulkanContext *vulkan, void *p) {
+	DestroyVariants(vulkan, false);
+	vulkan->Delete().QueueCallback([](void *p) {
 		VKRGraphicsPipeline *pipeline = (VKRGraphicsPipeline *)p;
-		pipeline->DestroyVariantsInstant(vulkan->GetDevice());
 		delete pipeline;
 	}, this);
 }
@@ -237,69 +189,37 @@ void VKRGraphicsPipeline::LogCreationFailure() const {
 	ERROR_LOG(G3D, "======== END OF PIPELINE ==========");
 }
 
-struct SinglePipelineTask {
-	VKRGraphicsPipeline *pipeline;
-	VkRenderPass compatibleRenderPass;
-	RenderPassType rpType;
-	VkSampleCountFlagBits sampleCount;
-	double scheduleTime;
-	int countToCompile;
-};
-
-class CreateMultiPipelinesTask : public Task {
-public:
-	CreateMultiPipelinesTask(VulkanContext *vulkan, std::vector<SinglePipelineTask> tasks) : vulkan_(vulkan), tasks_(tasks) {
-		tasksInFlight_.fetch_add(1);
+bool VKRComputePipeline::Create(VulkanContext *vulkan) {
+	if (!desc) {
+		// Already failed to create this one.
+		return false;
 	}
-	~CreateMultiPipelinesTask() {}
+	VkPipeline vkpipeline;
+	VkResult result = vkCreateComputePipelines(vulkan->GetDevice(), desc->pipelineCache, 1, &desc->pipe, nullptr, &vkpipeline);
 
-	TaskType Type() const override {
-		return TaskType::CPU_COMPUTE;
+	bool success = true;
+	if (result != VK_SUCCESS) {
+		pipeline->Post(VK_NULL_HANDLE);
+		ERROR_LOG(G3D, "Failed creating compute pipeline! result='%s'", VulkanResultToString(result));
+		success = false;
+	} else {
+		pipeline->Post(vkpipeline);
 	}
 
-	TaskPriority Priority() const override {
-		return TaskPriority::HIGH;
-	}
-
-	void Run() override {
-		for (auto &task : tasks_) {
-			task.pipeline->Create(vulkan_, task.compatibleRenderPass, task.rpType, task.sampleCount, task.scheduleTime, task.countToCompile);
-		}
-		tasksInFlight_.fetch_sub(1);
-	}
-
-	VulkanContext *vulkan_;
-	std::vector<SinglePipelineTask> tasks_;
-
-	// Use during shutdown to make sure there aren't any leftover tasks sitting queued.
-	// Could probably be done more elegantly. Like waiting for all tasks of a type, or saving pointers to them, or something...
-	static void WaitForAll();
-	static std::atomic<int> tasksInFlight_;
-};
-
-void CreateMultiPipelinesTask::WaitForAll() {
-	while (tasksInFlight_.load() > 0) {
-		sleep_ms(2);
-	}
+	delete desc;
+	desc = nullptr;
+	return success;
 }
 
-std::atomic<int> CreateMultiPipelinesTask::tasksInFlight_;
-
-VulkanRenderManager::VulkanRenderManager(VulkanContext *vulkan, bool useThread, HistoryBuffer<FrameTimeData, FRAME_TIME_HISTORY_LENGTH> &frameTimeHistory)
+VulkanRenderManager::VulkanRenderManager(VulkanContext *vulkan)
 	: vulkan_(vulkan), queueRunner_(vulkan),
 	initTimeMs_("initTimeMs"),
 	totalGPUTimeMs_("totalGPUTimeMs"),
-	renderCPUTimeMs_("renderCPUTimeMs"),
-	descUpdateTimeMs_("descUpdateCPUTimeMs"),
-	useRenderThread_(useThread),
-	frameTimeHistory_(frameTimeHistory)
+	renderCPUTimeMs_("renderCPUTimeMs")
 {
 	inflightFramesAtStart_ = vulkan_->GetInflightFrames();
 
-	// For present timing experiments. Disabled for now.
-	measurePresentTime_ = false;
-
-	frameDataShared_.Init(vulkan, useThread, measurePresentTime_);
+	frameDataShared_.Init(vulkan);
 
 	for (int i = 0; i < inflightFramesAtStart_; i++) {
 		frameData_[i].Init(vulkan, i);
@@ -314,9 +234,10 @@ bool VulkanRenderManager::CreateBackbuffers() {
 		return false;
 	}
 
+
 	VkCommandBuffer cmdInit = GetInitCmd();
 
-	if (!queueRunner_.CreateSwapchain(cmdInit, &postInitBarrier_)) {
+	if (!queueRunner_.CreateSwapchain(cmdInit)) {
 		return false;
 	}
 
@@ -335,58 +256,35 @@ bool VulkanRenderManager::CreateBackbuffers() {
 
 	outOfDateFrames_ = 0;
 
-	for (int i = 0; i < vulkan_->GetInflightFrames(); i++) {
-		auto &frameData = frameData_[i];
-		frameData.readyForFence = true;  // Just in case.
-	}
-
-	// Start the thread(s).
+	// Start the thread.
 	if (HasBackbuffers()) {
-		StartThreads();
+		run_ = true;  // For controlling the compiler thread's exit
+
+		INFO_LOG(G3D, "Starting Vulkan submission thread");
+		thread_ = std::thread(&VulkanRenderManager::ThreadFunc, this);
+		INFO_LOG(G3D, "Starting Vulkan compiler thread");
+		compileThread_ = std::thread(&VulkanRenderManager::CompileThreadFunc, this);
 	}
 	return true;
 }
 
-void VulkanRenderManager::StartThreads() {
-	{
-		std::unique_lock<std::mutex> lock(compileMutex_);
-		_assert_(compileQueue_.empty());
-	}
-
-	runCompileThread_ = true;  // For controlling the compiler thread's exit
-
-	if (useRenderThread_) {
-		INFO_LOG(G3D, "Starting Vulkan submission thread");
-		renderThread_ = std::thread(&VulkanRenderManager::RenderThreadFunc, this);
-	}
-	INFO_LOG(G3D, "Starting Vulkan compiler thread");
-	compileThread_ = std::thread(&VulkanRenderManager::CompileThreadFunc, this);
-
-	if (measurePresentTime_ && vulkan_->Extensions().KHR_present_wait && vulkan_->GetPresentMode() == VK_PRESENT_MODE_FIFO_KHR) {
-		INFO_LOG(G3D, "Starting Vulkan present wait thread");
-		presentWaitThread_ = std::thread(&VulkanRenderManager::PresentWaitThreadFunc, this);
-	}
-}
-
 // Called from main thread.
-void VulkanRenderManager::StopThreads() {
-	// Not sure this is a sensible check - should be ok even if not.
-	// _dbg_assert_(steps_.empty());
-
-	if (useRenderThread_) {
-		_dbg_assert_(renderThread_.joinable());
+void VulkanRenderManager::StopThread() {
+	{
 		// Tell the render thread to quit when it's done.
-		VKRRenderThreadTask *task = new VKRRenderThreadTask(VKRRunType::EXIT);
-		task->frame = vulkan_->GetCurFrame();
-		{
-			std::unique_lock<std::mutex> lock(pushMutex_);
-			renderThreadQueue_.push(task);
-		}
+		VKRRenderThreadTask task;
+		task.frame = vulkan_->GetCurFrame();
+		task.runType = VKRRunType::EXIT;
+		std::unique_lock<std::mutex> lock(pushMutex_);
+		renderThreadQueue_.push(task);
 		pushCondVar_.notify_one();
-		// Once the render thread encounters the above exit task, it'll exit.
-		renderThread_.join();
-		INFO_LOG(G3D, "Vulkan submission thread joined. Frame=%d", vulkan_->GetCurFrame());
 	}
+
+	// Compiler thread still relies on this.
+	run_ = false;
+
+	// Stop the thread.
+	thread_.join();
 
 	for (int i = 0; i < vulkan_->GetInflightFrames(); i++) {
 		auto &frameData = frameData_[i];
@@ -394,60 +292,52 @@ void VulkanRenderManager::StopThreads() {
 		frameData.profile.timestampDescriptions.clear();
 	}
 
-	{
-		std::unique_lock<std::mutex> lock(compileMutex_);
-		runCompileThread_ = false;  // Compiler and present thread both look at this bool.
-		_assert_(compileThread_.joinable());
-		compileCond_.notify_one();
-	}
+	INFO_LOG(G3D, "Vulkan submission thread joined. Frame=%d", vulkan_->GetCurFrame());
+
+	compileCond_.notify_all();
 	compileThread_.join();
+	INFO_LOG(G3D, "Vulkan compiler thread joined.");
 
-	if (presentWaitThread_.joinable()) {
-		presentWaitThread_.join();
-	}
+	// Eat whatever has been queued up for this frame if anything.
+	Wipe();
 
-	INFO_LOG(G3D, "Vulkan compiler thread joined. Now wait for any straggling compile tasks.");
-	CreateMultiPipelinesTask::WaitForAll();
+	// Clean out any remaining queued data, which might refer to things that might not be valid
+	// when we restart the thread...
 
-	{
-		std::unique_lock<std::mutex> lock(compileMutex_);
-		_assert_(compileQueue_.empty());
+	// Not sure if this is still needed
+	for (int i = 0; i < vulkan_->GetInflightFrames(); i++) {
+		auto &frameData = frameData_[i];
+		if (frameData.hasInitCommands) {
+			// Clear 'em out.  This can happen on restart sometimes.
+			vkEndCommandBuffer(frameData.initCmd);
+			frameData.hasInitCommands = false;
+		}
+		if (frameData.hasMainCommands) {
+			vkEndCommandBuffer(frameData.mainCmd);
+			frameData.hasMainCommands = false;
+		}
+		if (frameData.hasPresentCommands) {
+			vkEndCommandBuffer(frameData.presentCmd);
+			frameData.hasPresentCommands = false;
+		}
 	}
 }
 
 void VulkanRenderManager::DestroyBackbuffers() {
-	StopThreads();
+	StopThread();
 	vulkan_->WaitUntilQueueIdle();
 
 	queueRunner_.DestroyBackBuffers();
 }
 
-void VulkanRenderManager::CheckNothingPending() {
-	_assert_(pipelinesToCheck_.empty());
-	{
-		std::unique_lock<std::mutex> lock(compileMutex_);
-		_assert_(compileQueue_.empty());
-	}
-}
-
 VulkanRenderManager::~VulkanRenderManager() {
 	INFO_LOG(G3D, "VulkanRenderManager destructor");
 
-	{
-		std::unique_lock<std::mutex> lock(compileMutex_);
-		_assert_(compileQueue_.empty());
-	}
-
-	if (useRenderThread_) {
-		_dbg_assert_(!renderThread_.joinable());
-	}
-
-	_dbg_assert_(!runCompileThread_);  // StopThread should already have been called from DestroyBackbuffers.
+	_dbg_assert_(!run_);  // StopThread should already have been called from DestroyBackbuffers.
 
 	vulkan_->WaitUntilQueueIdle();
 
-	_dbg_assert_(pipelineLayouts_.empty());
-
+	DrainCompileQueue();
 	VkDevice device = vulkan_->GetDevice();
 	frameDataShared_.Destroy(vulkan_);
 	for (int i = 0; i < inflightFramesAtStart_; i++) {
@@ -459,79 +349,56 @@ VulkanRenderManager::~VulkanRenderManager() {
 void VulkanRenderManager::CompileThreadFunc() {
 	SetCurrentThreadName("ShaderCompile");
 	while (true) {
-		bool exitAfterCompile = false;
 		std::vector<CompileQueueEntry> toCompile;
 		{
 			std::unique_lock<std::mutex> lock(compileMutex_);
-			while (compileQueue_.empty() && runCompileThread_) {
+			if (compileQueue_.empty()) {
 				compileCond_.wait(lock);
 			}
 			toCompile = std::move(compileQueue_);
 			compileQueue_.clear();
-			if (!runCompileThread_) {
-				exitAfterCompile = true;
-			}
 		}
-
-		int countToCompile = (int)toCompile.size();
-
-		// Here we sort the pending pipelines by vertex and fragment shaders,
-		std::map<std::pair<Promise<VkShaderModule> *, Promise<VkShaderModule> *>, std::vector<SinglePipelineTask>> map;
-
-		double scheduleTime = time_now_d();
-
-		// Here we sort pending graphics pipelines by vertex and fragment shaders, and split up further.
-		// Those with the same pairs of shaders should be on the same thread, at least on NVIDIA.
-		// I don't think PowerVR cares though, it doesn't seem to reuse information between the compiles,
-		// so we might want a different splitting algorithm there.
-		for (auto &entry : toCompile) {
-			switch (entry.type) {
-			case CompileQueueEntry::Type::GRAPHICS:
-			{
-				map[std::make_pair(entry.graphics->desc->vertexShader, entry.graphics->desc->fragmentShader)].push_back(
-					SinglePipelineTask{
-						entry.graphics,
-						entry.compatibleRenderPass,
-						entry.renderPassType,
-						entry.sampleCount,
-						scheduleTime,    // these two are for logging purposes.
-						countToCompile,
-					}
-				);
-				break;
-			}
-			}
-		}
-
-		for (auto iter : map) {
-			auto &shaders = iter.first;
-			auto &entries = iter.second;
-
-			// NOTICE_LOG(G3D, "For this shader pair, we have %d pipelines to create", (int)entries.size());
-
-			Task *task = new CreateMultiPipelinesTask(vulkan_, entries);
-			g_threadManager.EnqueueTask(task);
-		}
-
-		if (exitAfterCompile) {
+		if (!run_) {
 			break;
 		}
 
-		// Hold off just a bit before we check again, to allow bunches of pipelines to collect.
-		sleep_ms(1);
-	}
+		double time = time_now_d();
+		// TODO: Here we can sort the pending pipelines by vertex and fragment shaders,
+		// and split up further.
+		// Those with the same pairs of shaders should be on the same thread.
+		for (auto &entry : toCompile) {
+			switch (entry.type) {
+			case CompileQueueEntry::Type::GRAPHICS:
+				entry.graphics->Create(vulkan_, entry.compatibleRenderPass, entry.renderPassType, entry.sampleCount);
+				break;
+			case CompileQueueEntry::Type::COMPUTE:
+				entry.compute->Create(vulkan_);
+				break;
+			}
+		}
 
-	std::unique_lock<std::mutex> lock(compileMutex_);
-	_assert_(compileQueue_.empty());
+		double delta = time_now_d() - time;
+		if (delta > 0.005f) {
+			INFO_LOG(G3D, "CompileThreadFunc: Creating %d pipelines took %0.3f ms", (int)toCompile.size(), delta * 1000.0f);
+		}
+
+		queueRunner_.NotifyCompileDone();
+	}
 }
 
-void VulkanRenderManager::RenderThreadFunc() {
-	SetCurrentThreadName("VulkanRenderMan");
-	while (true) {
-		_dbg_assert_(useRenderThread_);
+void VulkanRenderManager::DrainCompileQueue() {
+	std::unique_lock<std::mutex> lock(compileMutex_);
+	compileCond_.notify_all();
+	while (!compileQueue_.empty()) {
+		queueRunner_.WaitForCompileNotification();
+	}
+}
 
+void VulkanRenderManager::ThreadFunc() {
+	SetCurrentThreadName("RenderMan");
+	while (true) {
 		// Pop a task of the queue and execute it.
-		VKRRenderThreadTask *task = nullptr;
+		VKRRenderThreadTask task;
 		{
 			std::unique_lock<std::mutex> lock(pushMutex_);
 			while (renderThreadQueue_.empty()) {
@@ -543,85 +410,33 @@ void VulkanRenderManager::RenderThreadFunc() {
 
 		// Oh, we got a task! We can now have pushMutex_ unlocked, allowing the host to
 		// push more work when it feels like it, and just start working.
-		if (task->runType == VKRRunType::EXIT) {
+		if (task.runType == VKRRunType::EXIT) {
 			// Oh, host wanted out. Let's leave.
-			delete task;
-			// In this case, there should be no more tasks.
 			break;
 		}
 
-		Run(*task);
-		delete task;
+		Run(task);
 	}
 
 	// Wait for the device to be done with everything, before tearing stuff down.
-	// TODO: Do we really need this? It's probably a good idea, though.
+	// TODO: Do we need this?
 	vkDeviceWaitIdle(vulkan_->GetDevice());
+
 	VLOG("PULL: Quitting");
 }
 
-void VulkanRenderManager::PresentWaitThreadFunc() {
-	SetCurrentThreadName("PresentWait");
-
-	_dbg_assert_(vkWaitForPresentKHR != nullptr);
-
-	uint64_t waitedId = frameIdGen_;
-	while (runCompileThread_) {
-		const uint64_t timeout = 1000000000ULL;  // 1 sec
-		if (VK_SUCCESS == vkWaitForPresentKHR(vulkan_->GetDevice(), vulkan_->GetSwapchain(), waitedId, timeout)) {
-			frameTimeHistory_[waitedId].actualPresent = time_now_d();
-			frameTimeHistory_[waitedId].waitCount++;
-			waitedId++;
-		} else {
-			// We caught up somehow, which is a bad sign (we should have blocked, right?). Maybe we should break out of the loop?
-			sleep_ms(1);
-			frameTimeHistory_[waitedId].waitCount++;
-		}
-		_dbg_assert_(waitedId <= frameIdGen_);
-	}
-
-	INFO_LOG(G3D, "Leaving PresentWaitThreadFunc()");
-}
-
-void VulkanRenderManager::PollPresentTiming() {
-	// For VK_GOOGLE_display_timing, we need to poll.
-
-	// Poll for information about completed frames.
-	// NOTE: We seem to get the information pretty late! Like after 6 frames, which is quite weird.
-	// Tested on POCO F4.
-	// TODO: Getting validation errors that this should be called from the thread doing the presenting.
-	// Probably a fair point. For now, we turn it off.
-	if (measurePresentTime_ && vulkan_->Extensions().GOOGLE_display_timing) {
-		uint32_t count = 0;
-		vkGetPastPresentationTimingGOOGLE(vulkan_->GetDevice(), vulkan_->GetSwapchain(), &count, nullptr);
-		if (count > 0) {
-			VkPastPresentationTimingGOOGLE *timings = new VkPastPresentationTimingGOOGLE[count];
-			vkGetPastPresentationTimingGOOGLE(vulkan_->GetDevice(), vulkan_->GetSwapchain(), &count, timings);
-			for (uint32_t i = 0; i < count; i++) {
-				uint64_t presentId = timings[i].presentID;
-				frameTimeHistory_[presentId].actualPresent = from_time_raw(timings[i].actualPresentTime);
-				frameTimeHistory_[presentId].desiredPresentTime = from_time_raw(timings[i].desiredPresentTime);
-				frameTimeHistory_[presentId].earliestPresentTime = from_time_raw(timings[i].earliestPresentTime);
-				double presentMargin = from_time_raw_relative(timings[i].presentMargin);
-				frameTimeHistory_[presentId].presentMargin = presentMargin;
-			}
-			delete[] timings;
-		}
-	}
-}
-
 void VulkanRenderManager::BeginFrame(bool enableProfiling, bool enableLogProfiler) {
-	double frameBeginTime = time_now_d()
 	VLOG("BeginFrame");
 	VkDevice device = vulkan_->GetDevice();
 
 	int curFrame = vulkan_->GetCurFrame();
 	FrameData &frameData = frameData_[curFrame];
+
 	VLOG("PUSH: Fencing %d", curFrame);
 
 	// Makes sure the submission from the previous time around has happened. Otherwise
 	// we are not allowed to wait from another thread here..
-	if (useRenderThread_) {
+	{
 		std::unique_lock<std::mutex> lock(frameData.fenceMutex);
 		while (!frameData.readyForFence) {
 			frameData.fenceCondVar.wait(lock);
@@ -636,29 +451,14 @@ void VulkanRenderManager::BeginFrame(bool enableProfiling, bool enableLogProfile
 	}
 	vkResetFences(device, 1, &frameData.fence);
 
-	uint64_t frameId = frameIdGen_++;
-
-	PollPresentTiming();
-
-	ResetDescriptorLists(curFrame);
-
-	int validBits = vulkan_->GetQueueFamilyProperties(vulkan_->GetGraphicsQueueFamilyIndex()).timestampValidBits;
-
-	FrameTimeData &frameTimeData = frameTimeHistory_.Add(frameId);
-	frameTimeData.frameId = frameId;
-	frameTimeData.frameBegin = frameBeginTime;
-	frameTimeData.afterFenceWait = time_now_d();
-
 	// Can't set this until after the fence.
-	frameData.profile.enabled = enableProfiling;
-	frameData.profile.timestampsEnabled = enableProfiling && validBits > 0;
-	frameData.frameId = frameId;
+	frameData.profilingEnabled_ = enableProfiling;
 
 	uint64_t queryResults[MAX_TIMESTAMP_QUERIES];
 
-	if (enableProfiling) {
+	if (frameData.profilingEnabled_) {
 		// Pull the profiling results from last time and produce a summary!
-		if (!frameData.profile.timestampDescriptions.empty() && frameData.profile.timestampsEnabled) {
+		if (!frameData.profile.timestampDescriptions.empty()) {
 			int numQueries = (int)frameData.profile.timestampDescriptions.size();
 			VkResult res = vkGetQueryPoolResults(
 				vulkan_->GetDevice(),
@@ -666,6 +466,7 @@ void VulkanRenderManager::BeginFrame(bool enableProfiling, bool enableLogProfile
 				VK_QUERY_RESULT_64_BIT);
 			if (res == VK_SUCCESS) {
 				double timestampConversionFactor = (double)vulkan_->GetPhysicalDeviceProperties().properties.limits.timestampPeriod * (1.0 / 1000000.0);
+				int validBits = vulkan_->GetQueueFamilyProperties(vulkan_->GetGraphicsQueueFamilyIndex()).timestampValidBits;
 				uint64_t timestampDiffMask = validBits == 64 ? 0xFFFFFFFFFFFFFFFFULL : ((1ULL << validBits) - 1);
 				std::stringstream str;
 
@@ -675,13 +476,6 @@ void VulkanRenderManager::BeginFrame(bool enableProfiling, bool enableLogProfile
 				str << line;
 				renderCPUTimeMs_.Update((frameData.profile.cpuEndTime - frameData.profile.cpuStartTime) * 1000.0);
 				renderCPUTimeMs_.Format(line, sizeof(line));
-				str << line;
-				descUpdateTimeMs_.Update(frameData.profile.descWriteTime * 1000.0);
-				descUpdateTimeMs_.Format(line, sizeof(line));
-				str << line;
-				snprintf(line, sizeof(line), "Descriptors written: %d (dedup: %d)\n", frameData.profile.descriptorsWritten, frameData.profile.descriptorsDeduped);
-				str << line;
-				snprintf(line, sizeof(line), "Resource deletions: %d\n", vulkan_->GetLastDeleteCount());
 				str << line;
 				for (int i = 0; i < numQueries - 1; i++) {
 					uint64_t diff = (queryResults[i + 1] - queryResults[i]) & timestampDiffMask;
@@ -703,33 +497,9 @@ void VulkanRenderManager::BeginFrame(bool enableProfiling, bool enableLogProfile
 				frameData.profile.profileSummary = "(error getting GPU profile - not ready?)";
 			}
 		} else {
-			std::stringstream str;
-			char line[256];
-			renderCPUTimeMs_.Update((frameData.profile.cpuEndTime - frameData.profile.cpuStartTime) * 1000.0);
-			renderCPUTimeMs_.Format(line, sizeof(line));
-			str << line;
-			descUpdateTimeMs_.Update(frameData.profile.descWriteTime * 1000.0);
-			descUpdateTimeMs_.Format(line, sizeof(line));
-			str << line;
-			snprintf(line, sizeof(line), "Descriptors written: %d\n", frameData.profile.descriptorsWritten);
-			str << line;
-			frameData.profile.profileSummary = str.str();
+			frameData.profile.profileSummary = "(no GPU profile data collected)";
 		}
-
-#ifdef _DEBUG
-		std::string cmdString;
-		for (int i = 0; i < ARRAY_SIZE(frameData.profile.commandCounts); i++) {
-			if (frameData.profile.commandCounts[i] > 0) {
-				cmdString += StringFromFormat("%s: %d\n", VKRRenderCommandToString((VKRRenderCommand)i), frameData.profile.commandCounts[i]);
-			}
-		}
-		memset(frameData.profile.commandCounts, 0, sizeof(frameData.profile.commandCounts));
-		frameData.profile.profileSummary += cmdString;
-#endif
 	}
-
-	frameData.profile.descriptorsWritten = 0;
-	frameData.profile.descriptorsDeduped = 0;
 
 	// Must be after the fence - this performs deletes.
 	VLOG("PUSH: BeginFrame %d", curFrame);
@@ -738,7 +508,7 @@ void VulkanRenderManager::BeginFrame(bool enableProfiling, bool enableLogProfile
 	vulkan_->BeginFrame(enableLogProfiler ? GetInitCmd() : VK_NULL_HANDLE);
 
 	frameData.profile.timestampDescriptions.clear();
-	if (frameData.profile.timestampsEnabled) {
+	if (frameData.profilingEnabled_) {
 		// For various reasons, we need to always use an init cmd buffer in this case to perform the vkCmdResetQueryPool,
 		// unless we want to limit ourselves to only measure the main cmd buffer.
 		// Later versions of Vulkan have support for clearing queries on the CPU timeline, but we don't want to rely on that.
@@ -754,32 +524,14 @@ VkCommandBuffer VulkanRenderManager::GetInitCmd() {
 	return frameData_[curFrame].GetInitCmd(vulkan_);
 }
 
-void VulkanRenderManager::ReportBadStateForDraw() {
-	const char *cause1 = "";
-	char cause2[256];
-	cause2[0] = '\0';
-	if (!curRenderStep_) {
-		cause1 = "No current render step";
-	}
-	if (curRenderStep_ && curRenderStep_->stepType != VKRStepType::RENDER) {
-		cause1 = "Not a render step: ";
-		std::string str = VulkanQueueRunner::StepToString(vulkan_, *curRenderStep_);
-		truncate_cpy(cause2, str.c_str());
-	}
-	ERROR_LOG_REPORT_ONCE(baddraw, G3D, "Can't draw: %s%s. Step count: %d", cause1, cause2, (int)steps_.size());
-}
-
-VKRGraphicsPipeline *VulkanRenderManager::CreateGraphicsPipeline(VKRGraphicsPipelineDesc *desc, PipelineFlags pipelineFlags, uint32_t variantBitmask, VkSampleCountFlagBits sampleCount, bool cacheLoad, const char *tag) {
-	if (!desc->vertexShader || !desc->fragmentShader) {
-		ERROR_LOG(G3D, "Can't create graphics pipeline with missing vs/ps: %p %p", desc->vertexShader, desc->fragmentShader);
-		return nullptr;
-	}
-
+VKRGraphicsPipeline *VulkanRenderManager::CreateGraphicsPipeline(VKRGraphicsPipelineDesc *desc, PipelineFlags pipelineFlags, uint32_t variantBitmask, VkSampleCountFlagBits sampleCount, const char *tag) {
 	VKRGraphicsPipeline *pipeline = new VKRGraphicsPipeline(pipelineFlags, tag);
+	_dbg_assert_(desc->vertexShader);
+	_dbg_assert_(desc->fragmentShader);
 	pipeline->desc = desc;
 	pipeline->desc->AddRef();
-	if (curRenderStep_ && !cacheLoad) {
-		// The common case during gameplay.
+	if (curRenderStep_) {
+		// The common case
 		pipelinesToCheck_.push_back(pipeline);
 	} else {
 		if (!variantBitmask) {
@@ -792,7 +544,7 @@ VKRGraphicsPipeline *VulkanRenderManager::CreateGraphicsPipeline(VKRGraphicsPipe
 			VKRRenderPassStoreAction::STORE, VKRRenderPassStoreAction::DONT_CARE, VKRRenderPassStoreAction::DONT_CARE,
 		};
 		VKRRenderPass *compatibleRenderPass = queueRunner_.GetRenderPass(key);
-		std::unique_lock<std::mutex> lock(compileMutex_);
+		compileMutex_.lock();
 		bool needsCompile = false;
 		for (size_t i = 0; i < (size_t)RenderPassType::TYPE_COUNT; i++) {
 			if (!(variantBitmask & (1 << i)))
@@ -804,23 +556,34 @@ VKRGraphicsPipeline *VulkanRenderManager::CreateGraphicsPipeline(VKRGraphicsPipe
 				WARN_LOG(G3D, "Not compiling pipeline that requires depth, for non depth renderpass type");
 				continue;
 			}
+			if ((pipelineFlags & PipelineFlags::USES_INPUT_ATTACHMENT) && !RenderPassTypeHasInput(rpType)) {
+				WARN_LOG(G3D, "Not compiling pipeline that requires input attachment, for non input renderpass type");
+				continue;
+			}
 			// Shouldn't hit this, these should have been filtered elsewhere. However, still a good check to do.
 			if (sampleCount == VK_SAMPLE_COUNT_1_BIT && RenderPassTypeHasMultisample(rpType)) {
 				WARN_LOG(G3D, "Not compiling single sample pipeline for a multisampled render pass type");
 				continue;
 			}
 
-			if (rpType == RenderPassType::BACKBUFFER) {
-				sampleCount = VK_SAMPLE_COUNT_1_BIT;
-			}
-
 			pipeline->pipeline[i] = Promise<VkPipeline>::CreateEmpty();
-			compileQueue_.emplace_back(pipeline, compatibleRenderPass->Get(vulkan_, rpType, sampleCount), rpType, sampleCount);
+			compileQueue_.push_back(CompileQueueEntry(pipeline, compatibleRenderPass->Get(vulkan_, rpType, sampleCount), rpType, sampleCount));
 			needsCompile = true;
 		}
 		if (needsCompile)
 			compileCond_.notify_one();
+		compileMutex_.unlock();
 	}
+	return pipeline;
+}
+
+VKRComputePipeline *VulkanRenderManager::CreateComputePipeline(VKRComputePipelineDesc *desc) {
+	VKRComputePipeline *pipeline = new VKRComputePipeline();
+	pipeline->desc = desc;
+	compileMutex_.lock();
+	compileQueue_.push_back(CompileQueueEntry(pipeline));
+	compileCond_.notify_one();
+	compileMutex_.unlock();
 	return pipeline;
 }
 
@@ -846,6 +609,10 @@ void VulkanRenderManager::EndCurRenderStep() {
 	if (!curRenderStep_->render.framebuffer) {
 		rpType = RenderPassType::BACKBUFFER;
 	} else {
+		if (curPipelineFlags_ & PipelineFlags::USES_INPUT_ATTACHMENT) {
+			// Not allowed on backbuffers.
+			rpType = depthStencil ? (RenderPassType::HAS_DEPTH | RenderPassType::COLOR_INPUT) : RenderPassType::COLOR_INPUT;
+		}
 		// Framebuffers can be stereo, and if so, will control the render pass type to match.
 		// Pipelines can be mono and render fine to stereo etc, so not checking them here.
 		// Note that we don't support rendering to just one layer of a multilayer framebuffer!
@@ -866,10 +633,6 @@ void VulkanRenderManager::EndCurRenderStep() {
 	compileMutex_.lock();
 	bool needsCompile = false;
 	for (VKRGraphicsPipeline *pipeline : pipelinesToCheck_) {
-		if (!pipeline) {
-			// Not good, but let's try not to crash.
-			continue;
-		}
 		if (!pipeline->pipeline[(size_t)rpType]) {
 			pipeline->pipeline[(size_t)rpType] = Promise<VkPipeline>::CreateEmpty();
 			_assert_(renderPass);
@@ -894,6 +657,11 @@ void VulkanRenderManager::EndCurRenderStep() {
 	// We no longer have a current render step.
 	curRenderStep_ = nullptr;
 	curPipelineFlags_ = (PipelineFlags)0;
+}
+
+void VulkanRenderManager::BindCurrentFramebufferAsInputAttachment0(VkImageAspectFlags aspectBits) {
+	_dbg_assert_(curRenderStep_);
+	curRenderStep_->commands.push_back(VkRenderData{ VKRRenderCommand::SELF_DEPENDENCY_BARRIER });
 }
 
 void VulkanRenderManager::BindFramebufferAsRenderTarget(VKRFramebuffer *fb, VKRRenderPassLoadAction color, VKRRenderPassLoadAction depth, VKRRenderPassLoadAction stencil, uint32_t clearColor, float clearDepth, uint8_t clearStencil, const char *tag) {
@@ -958,11 +726,6 @@ void VulkanRenderManager::BindFramebufferAsRenderTarget(VKRFramebuffer *fb, VKRR
 		EndCurRenderStep();
 	}
 
-	// Sanity check that we don't have binds to the backbuffer before binds to other buffers. It must always be bound last.
-	if (steps_.size() >= 1 && steps_.back()->stepType == VKRStepType::RENDER && steps_.back()->render.framebuffer == nullptr && fb != nullptr) {
-		_dbg_assert_(false);
-	}
-
 	// Older Mali drivers have issues with depth and stencil don't match load/clear/etc.
 	// TODO: Determine which versions and do this only where necessary.
 	u32 lateClearMask = 0;
@@ -995,7 +758,6 @@ void VulkanRenderManager::BindFramebufferAsRenderTarget(VKRFramebuffer *fb, VKRR
 	step->render.numReads = 0;
 	step->render.finalColorLayout = !fb ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
 	step->render.finalDepthStencilLayout = !fb ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-	// pipelineFlags, renderArea and renderPassType get filled in when we finalize the step. Do not read from them before that.
 	step->tag = tag;
 	steps_.push_back(step);
 
@@ -1017,8 +779,7 @@ void VulkanRenderManager::BindFramebufferAsRenderTarget(VKRFramebuffer *fb, VKRR
 	} else {
 		curWidthRaw_ = vulkan_->GetBackbufferWidth();
 		curHeightRaw_ = vulkan_->GetBackbufferHeight();
-		if (g_display.rotation == DisplayRotation::ROTATE_90 ||
-			g_display.rotation == DisplayRotation::ROTATE_270) {
+		if (g_display_rotation == DisplayRotation::ROTATE_90 || g_display_rotation == DisplayRotation::ROTATE_270) {
 			curWidth_ = curHeightRaw_;
 			curHeight_ = curWidthRaw_;
 		} else {
@@ -1046,9 +807,8 @@ void VulkanRenderManager::BindFramebufferAsRenderTarget(VKRFramebuffer *fb, VKRR
 	}
 }
 
-bool VulkanRenderManager::CopyFramebufferToMemory(VKRFramebuffer *src, VkImageAspectFlags aspectBits, int x, int y, int w, int h, Draw::DataFormat destFormat, uint8_t *pixels, int pixelStride, Draw::ReadbackMode mode, const char *tag) {
+bool VulkanRenderManager::CopyFramebufferToMemorySync(VKRFramebuffer *src, VkImageAspectFlags aspectBits, int x, int y, int w, int h, Draw::DataFormat destFormat, uint8_t *pixels, int pixelStride, const char *tag) {
 	_dbg_assert_(insideFrame_);
-
 	for (int i = (int)steps_.size() - 1; i >= 0; i--) {
 		if (steps_[i]->stepType == VKRStepType::RENDER && steps_[i]->render.framebuffer == src) {
 			steps_[i]->render.numReads++;
@@ -1063,14 +823,11 @@ bool VulkanRenderManager::CopyFramebufferToMemory(VKRFramebuffer *src, VkImageAs
 	step->readback.src = src;
 	step->readback.srcRect.offset = { x, y };
 	step->readback.srcRect.extent = { (uint32_t)w, (uint32_t)h };
-	step->readback.delayed = mode == Draw::ReadbackMode::OLD_DATA_OK;
 	step->dependencies.insert(src);
 	step->tag = tag;
 	steps_.push_back(step);
 
-	if (mode == Draw::ReadbackMode::BLOCK) {
-		FlushSync();
-	}
+	FlushSync();
 
 	Draw::DataFormat srcFormat = Draw::DataFormat::UNDEFINED;
 	if (aspectBits & VK_IMAGE_ASPECT_COLOR_BIT) {
@@ -1109,8 +866,8 @@ bool VulkanRenderManager::CopyFramebufferToMemory(VKRFramebuffer *src, VkImageAs
 	}
 
 	// Need to call this after FlushSync so the pixels are guaranteed to be ready in CPU-accessible VRAM.
-	return queueRunner_.CopyReadbackBuffer(frameData_[vulkan_->GetCurFrame()],
-		mode == Draw::ReadbackMode::OLD_DATA_OK ? src : nullptr, w, h, srcFormat, destFormat, pixelStride, pixels);
+	queueRunner_.CopyReadbackBuffer(w, h, srcFormat, destFormat, pixelStride, pixels);
+	return true;
 }
 
 void VulkanRenderManager::CopyImageToMemorySync(VkImage image, int mipLevel, int x, int y, int w, int h, Draw::DataFormat destFormat, uint8_t *pixels, int pixelStride, const char *tag) {
@@ -1129,10 +886,10 @@ void VulkanRenderManager::CopyImageToMemorySync(VkImage image, int mipLevel, int
 	FlushSync();
 
 	// Need to call this after FlushSync so the pixels are guaranteed to be ready in CPU-accessible VRAM.
-	queueRunner_.CopyReadbackBuffer(frameData_[vulkan_->GetCurFrame()], nullptr, w, h, destFormat, destFormat, pixelStride, pixels);
+	queueRunner_.CopyReadbackBuffer(w, h, destFormat, destFormat, pixelStride, pixels);
 }
 
-static void RemoveDrawCommands(FastVec<VkRenderData> *cmds) {
+static void RemoveDrawCommands(std::vector<VkRenderData> *cmds) {
 	// Here we remove any DRAW type commands when we hit a CLEAR.
 	for (auto &c : *cmds) {
 		if (c.cmd == VKRRenderCommand::DRAW || c.cmd == VKRRenderCommand::DRAW_INDEXED) {
@@ -1141,7 +898,7 @@ static void RemoveDrawCommands(FastVec<VkRenderData> *cmds) {
 	}
 }
 
-static void CleanupRenderCommands(FastVec<VkRenderData> *cmds) {
+static void CleanupRenderCommands(std::vector<VkRenderData> *cmds) {
 	size_t lastCommand[(int)VKRRenderCommand::NUM_RENDER_COMMANDS];
 	memset(lastCommand, -1, sizeof(lastCommand));
 
@@ -1322,19 +1079,8 @@ void VulkanRenderManager::BlitFramebuffer(VKRFramebuffer *src, VkRect2D srcRect,
 
 	EndCurRenderStep();
 
-	// Sanity check. Added an assert to try to gather more info.
-	// Got this assert in NPJH50443 FINAL FANTASY TYPE-0, but pretty rare. Moving back to debug assert.
-	if (aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
-		_dbg_assert_msg_(src->depth.image != VK_NULL_HANDLE, "%s", src->Tag());
-		_dbg_assert_msg_(dst->depth.image != VK_NULL_HANDLE, "%s", dst->Tag());
-
-		if (!src->depth.image || !dst->depth.image) {
-			// Something has gone wrong, but let's try to stumble along.
-			return;
-		}
-	}
-
 	VKRStep *step = new VKRStep{ VKRStepType::BLIT };
+
 	step->blit.aspectMask = aspectMask;
 	step->blit.src = src;
 	step->blit.srcRect = srcRect;
@@ -1400,7 +1146,6 @@ void VulkanRenderManager::Finish() {
 	EndCurRenderStep();
 
 	// Let's do just a bit of cleanup on render commands now.
-	// TODO: Should look into removing this.
 	for (auto &step : steps_) {
 		if (step->stepType == VKRStepType::RENDER) {
 			CleanupRenderCommands(&step->commands);
@@ -1410,46 +1155,27 @@ void VulkanRenderManager::Finish() {
 	int curFrame = vulkan_->GetCurFrame();
 	FrameData &frameData = frameData_[curFrame];
 
-	if (!postInitBarrier_.empty()) {
-		VkCommandBuffer buffer = frameData.GetInitCmd(vulkan_);
-		postInitBarrier_.Flush(buffer);
-	}
-
-	VLOG("PUSH: Frame[%d]", curFrame);
-	VKRRenderThreadTask *task = new VKRRenderThreadTask(VKRRunType::SUBMIT);
-	task->frame = curFrame;
-	if (useRenderThread_) {
+	{
+		VLOG("PUSH: Frame[%d]", curFrame);
+		VKRRenderThreadTask task;
+		task.frame = curFrame;
+		task.runType = VKRRunType::PRESENT;
 		std::unique_lock<std::mutex> lock(pushMutex_);
 		renderThreadQueue_.push(task);
-		renderThreadQueue_.back()->steps = std::move(steps_);
+		renderThreadQueue_.back().steps = std::move(steps_);
 		pushCondVar_.notify_one();
-	} else {
-		// Just do it!
-		task->steps = std::move(steps_);
-		Run(*task);
-		delete task;
 	}
 
 	steps_.clear();
-}
-
-void VulkanRenderManager::Present() {
-	int curFrame = vulkan_->GetCurFrame();
-
-	VKRRenderThreadTask *task = new VKRRenderThreadTask(VKRRunType::PRESENT);
-	task->frame = curFrame;
-	if (useRenderThread_) {
-		std::unique_lock<std::mutex> lock(pushMutex_);
-		renderThreadQueue_.push(task);
-		pushCondVar_.notify_one();
-	} else {
-		// Just do it!
-		Run(*task);
-		delete task;
-	}
-
 	vulkan_->EndFrame();
 	insideFrame_ = false;
+}
+
+void VulkanRenderManager::Wipe() {
+	for (auto step : steps_) {
+		delete step;
+	}
+	steps_.clear();
 }
 
 // Called on the render thread.
@@ -1458,41 +1184,8 @@ void VulkanRenderManager::Present() {
 void VulkanRenderManager::Run(VKRRenderThreadTask &task) {
 	FrameData &frameData = frameData_[task.frame];
 
-	if (task.runType == VKRRunType::PRESENT) {
-		if (!frameData.skipSwap) {
-			VkResult res = frameData.QueuePresent(vulkan_, frameDataShared_);
-			frameTimeHistory_[frameData.frameId].queuePresent = time_now_d();
-			if (res == VK_ERROR_OUT_OF_DATE_KHR) {
-				// We clearly didn't get this in vkAcquireNextImageKHR because of the skipSwap check above.
-				// Do the increment.
-				outOfDateFrames_++;
-			} else if (res == VK_SUBOPTIMAL_KHR) {
-				outOfDateFrames_++;
-			} else if (res != VK_SUCCESS) {
-				_assert_msg_(false, "vkQueuePresentKHR failed! result=%s", VulkanResultToString(res));
-			} else {
-				// Success
-				outOfDateFrames_ = 0;
-			}
-		} else {
-			// We only get here if vkAcquireNextImage returned VK_ERROR_OUT_OF_DATE.
-			outOfDateFrames_++;
-			frameData.skipSwap = false;
-		}
-		return;
-	}
-
 	_dbg_assert_(!frameData.hasPresentCommands);
-
-	if (!frameTimeHistory_[frameData.frameId].firstSubmit) {
-		frameTimeHistory_[frameData.frameId].firstSubmit = time_now_d();
-	}
-	frameData.Submit(vulkan_, FrameSubmitType::Pending, frameDataShared_);
-
-	// Flush descriptors.
-	double descStart = time_now_d();
-	FlushDescriptors(task.frame);
-	frameData.profile.descWriteTime = time_now_d() - descStart;
+	frameData.SubmitPending(vulkan_, FrameSubmitType::Pending, frameDataShared_);
 
 	if (!frameData.hasMainCommands) {
 		// Effectively resets both main and present command buffers, since they both live in this pool.
@@ -1515,23 +1208,43 @@ void VulkanRenderManager::Run(VKRRenderThreadTask &task) {
 		int passes = GetVRPassesCount();
 		for (int i = 0; i < passes; i++) {
 			PreVRFrameRender(i);
-			queueRunner_.RunSteps(task.steps, task.frame, frameData, frameDataShared_, i < passes - 1);
+			queueRunner_.RunSteps(task.steps, frameData, frameDataShared_, i < passes - 1);
 			PostVRFrameRender();
 		}
 	} else {
-		queueRunner_.RunSteps(task.steps, task.frame, frameData, frameDataShared_);
+		queueRunner_.RunSteps(task.steps, frameData, frameDataShared_);
 	}
 
 	switch (task.runType) {
-	case VKRRunType::SUBMIT:
-		frameData.Submit(vulkan_, FrameSubmitType::FinishFrame, frameDataShared_);
+	case VKRRunType::PRESENT:
+		frameData.SubmitPending(vulkan_, FrameSubmitType::Present, frameDataShared_);
+
+		if (!frameData.skipSwap) {
+			VkResult res = frameData.QueuePresent(vulkan_, frameDataShared_);
+			if (res == VK_ERROR_OUT_OF_DATE_KHR) {
+				// We clearly didn't get this in vkAcquireNextImageKHR because of the skipSwap check above.
+				// Do the increment.
+				outOfDateFrames_++;
+			} else if (res == VK_SUBOPTIMAL_KHR) {
+				outOfDateFrames_++;
+			} else if (res != VK_SUCCESS) {
+				_assert_msg_(false, "vkQueuePresentKHR failed! result=%s", VulkanResultToString(res));
+			} else {
+				// Success
+				outOfDateFrames_ = 0;
+			}
+		} else {
+			// We only get here if vkAcquireNextImage returned VK_ERROR_OUT_OF_DATE.
+			outOfDateFrames_++;
+			frameData.skipSwap = false;
+		}
 		break;
 
 	case VKRRunType::SYNC:
 		// The submit will trigger the readbackFence, and also do the wait for it.
-		frameData.Submit(vulkan_, FrameSubmitType::Sync, frameDataShared_);
+		frameData.SubmitPending(vulkan_, FrameSubmitType::Sync, frameDataShared_);
 
-		if (useRenderThread_) {
+		{
 			std::unique_lock<std::mutex> lock(syncMutex_);
 			syncCondVar_.notify_one();
 		}
@@ -1550,49 +1263,32 @@ void VulkanRenderManager::Run(VKRRenderThreadTask &task) {
 
 // Called from main thread.
 void VulkanRenderManager::FlushSync() {
-	_dbg_assert_(!curRenderStep_);
-
 	if (invalidationCallback_) {
 		invalidationCallback_(InvalidationCallbackFlags::COMMAND_BUFFER_STATE);
 	}
 
 	int curFrame = vulkan_->GetCurFrame();
 	FrameData &frameData = frameData_[curFrame];
-
-	if (!postInitBarrier_.empty()) {
-		VkCommandBuffer buffer = frameData.GetInitCmd(vulkan_);
-		postInitBarrier_.Flush(buffer);
+	
+	{
+		VLOG("PUSH: Frame[%d]", curFrame);
+		VKRRenderThreadTask task;
+		task.frame = curFrame;
+		task.runType = VKRRunType::SYNC;
+		std::unique_lock<std::mutex> lock(pushMutex_);
+		renderThreadQueue_.push(task);
+		renderThreadQueue_.back().steps = std::move(steps_);
+		pushCondVar_.notify_one();
 	}
 
-	if (useRenderThread_) {
-		{
-			VLOG("PUSH: Frame[%d]", curFrame);
-			VKRRenderThreadTask *task = new VKRRenderThreadTask(VKRRunType::SYNC);
-			task->frame = curFrame;
-			{
-				std::unique_lock<std::mutex> lock(pushMutex_);
-				renderThreadQueue_.push(task);
-				renderThreadQueue_.back()->steps = std::move(steps_);
-				pushCondVar_.notify_one();
-			}
-			steps_.clear();
+	{
+		std::unique_lock<std::mutex> lock(syncMutex_);
+		// Wait for the flush to be hit, since we're syncing.
+		while (!frameData.syncDone) {
+			VLOG("PUSH: Waiting for frame[%d].readyForFence = 1 (sync)", curFrame);
+			syncCondVar_.wait(lock);
 		}
-
-		{
-			std::unique_lock<std::mutex> lock(syncMutex_);
-			// Wait for the flush to be hit, since we're syncing.
-			while (!frameData.syncDone) {
-				VLOG("PUSH: Waiting for frame[%d].syncDone = 1 (sync)", curFrame);
-				syncCondVar_.wait(lock);
-			}
-			frameData.syncDone = false;
-		}
-	} else {
-		VKRRenderThreadTask task(VKRRunType::SYNC);
-		task.frame = curFrame;
-		task.steps = std::move(steps_);
-		Run(task);
-		steps_.clear();
+		frameData.syncDone = false;
 	}
 }
 
@@ -1600,250 +1296,4 @@ void VulkanRenderManager::ResetStats() {
 	initTimeMs_.Reset();
 	totalGPUTimeMs_.Reset();
 	renderCPUTimeMs_.Reset();
-}
-
-VKRPipelineLayout *VulkanRenderManager::CreatePipelineLayout(BindingType *bindingTypes, size_t bindingTypesCount, bool geoShadersEnabled, const char *tag) {
-	VKRPipelineLayout *layout = new VKRPipelineLayout();
-	layout->SetTag(tag);
-	layout->bindingTypesCount = (uint32_t)bindingTypesCount;
-
-	_dbg_assert_(bindingTypesCount <= ARRAY_SIZE(layout->bindingTypes));
-	memcpy(layout->bindingTypes, bindingTypes, sizeof(BindingType) * bindingTypesCount);
-
-	VkDescriptorSetLayoutBinding bindings[VKRPipelineLayout::MAX_DESC_SET_BINDINGS];
-	for (int i = 0; i < bindingTypesCount; i++) {
-		bindings[i].binding = i;
-		bindings[i].descriptorCount = 1;
-		bindings[i].pImmutableSamplers = nullptr;
-
-		switch (bindingTypes[i]) {
-		case BindingType::COMBINED_IMAGE_SAMPLER:
-			bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-			bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-			break;
-		case BindingType::UNIFORM_BUFFER_DYNAMIC_VERTEX:
-			bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-			bindings[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-			break;
-		case BindingType::UNIFORM_BUFFER_DYNAMIC_ALL:
-			bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-			bindings[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-			if (geoShadersEnabled) {
-				bindings[i].stageFlags |= VK_SHADER_STAGE_GEOMETRY_BIT;
-			}
-			break;
-		case BindingType::STORAGE_BUFFER_VERTEX:
-			bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-			bindings[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-			break;
-		case BindingType::STORAGE_BUFFER_COMPUTE:
-			bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-			bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-			break;
-		case BindingType::STORAGE_IMAGE_COMPUTE:
-			bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-			bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-			break;
-		default:
-			_dbg_assert_(false);
-			break;
-		}
-	}
-
-	VkDescriptorSetLayoutCreateInfo dsl = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-	dsl.bindingCount = (uint32_t)bindingTypesCount;
-	dsl.pBindings = bindings;
-	VkResult res = vkCreateDescriptorSetLayout(vulkan_->GetDevice(), &dsl, nullptr, &layout->descriptorSetLayout);
-	_assert_(VK_SUCCESS == res && layout->descriptorSetLayout);
-
-	VkPipelineLayoutCreateInfo pl = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-	VkDescriptorSetLayout setLayouts[1] = { layout->descriptorSetLayout };
-	pl.setLayoutCount = ARRAY_SIZE(setLayouts);
-	pl.pSetLayouts = setLayouts;
-	res = vkCreatePipelineLayout(vulkan_->GetDevice(), &pl, nullptr, &layout->pipelineLayout);
-	_assert_(VK_SUCCESS == res && layout->pipelineLayout);
-
-	vulkan_->SetDebugName(layout->descriptorSetLayout, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, tag);
-	vulkan_->SetDebugName(layout->pipelineLayout, VK_OBJECT_TYPE_PIPELINE_LAYOUT, tag);
-
-	for (int i = 0; i < VulkanContext::MAX_INFLIGHT_FRAMES; i++) {
-		// Some games go beyond 1024 and end up having to resize like GTA, but most stay below so we start there.
-		layout->frameData[i].pool.Create(vulkan_, bindingTypes, (uint32_t)bindingTypesCount, 1024);
-	}
-
-	pipelineLayouts_.push_back(layout);
-	return layout;
-}
-
-void VulkanRenderManager::DestroyPipelineLayout(VKRPipelineLayout *layout) {
-	for (auto iter = pipelineLayouts_.begin(); iter != pipelineLayouts_.end(); iter++) {
-		if (*iter == layout) {
-			pipelineLayouts_.erase(iter);
-			break;
-		}
-	}
-	vulkan_->Delete().QueueCallback([](VulkanContext *vulkan, void *userdata) {
-		VKRPipelineLayout *layout = (VKRPipelineLayout *)userdata;
-		for (int i = 0; i < VulkanContext::MAX_INFLIGHT_FRAMES; i++) {
-			layout->frameData[i].pool.DestroyImmediately();
-		}
-		vkDestroyPipelineLayout(vulkan->GetDevice(), layout->pipelineLayout, nullptr);
-		vkDestroyDescriptorSetLayout(vulkan->GetDevice(), layout->descriptorSetLayout, nullptr);
-
-		delete layout;
-	}, layout);
-}
-
-void VulkanRenderManager::FlushDescriptors(int frame) {
-	for (auto iter : pipelineLayouts_) {
-		iter->FlushDescSets(vulkan_, frame, &frameData_[frame].profile);
-	}
-}
-
-void VulkanRenderManager::ResetDescriptorLists(int frame) {
-	for (auto iter : pipelineLayouts_) {
-		VKRPipelineLayout::FrameData &data = iter->frameData[frame];
-
-		data.flushedDescriptors_ = 0;
-		data.descSets_.clear();
-		data.descData_.clear();
-	}
-}
-
-VKRPipelineLayout::~VKRPipelineLayout() {
-	_assert_(frameData[0].pool.IsDestroyed());
-}
-
-void VKRPipelineLayout::FlushDescSets(VulkanContext *vulkan, int frame, QueueProfileContext *profile) {
-	_dbg_assert_(frame < VulkanContext::MAX_INFLIGHT_FRAMES);
-
-	FrameData &data = frameData[frame];
-
-	VulkanDescSetPool &pool = data.pool;
-	FastVec<PackedDescriptor> &descData = data.descData_;
-	FastVec<PendingDescSet> &descSets = data.descSets_;
-
-	pool.Reset();
-
-	VkDescriptorSet setCache[8];
-	VkDescriptorSetLayout layoutsForAlloc[ARRAY_SIZE(setCache)];
-	for (int i = 0; i < ARRAY_SIZE(setCache); i++) {
-		layoutsForAlloc[i] = descriptorSetLayout;
-	}
-	int setsUsed = ARRAY_SIZE(setCache);  // To allocate immediately.
-
-	// This will write all descriptors.
-	// Initially, we just do a simple look-back comparing to the previous descriptor to avoid sequential dupes.
-	// In theory, we could multithread this. Gotta be a lot of descriptors for that to be worth it though.
-
-	// Initially, let's do naive single desc set writes.
-	VkWriteDescriptorSet writes[MAX_DESC_SET_BINDINGS];
-	VkDescriptorImageInfo imageInfo[MAX_DESC_SET_BINDINGS];  // just picked a practical number
-	VkDescriptorBufferInfo bufferInfo[MAX_DESC_SET_BINDINGS];
-
-	// Preinitialize fields that won't change.
-	for (size_t i = 0; i < ARRAY_SIZE(writes); i++) {
-		writes[i].descriptorCount = 1;
-		writes[i].dstArrayElement = 0;
-		writes[i].pTexelBufferView = nullptr;
-		writes[i].pNext = nullptr;
-		writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-	}
-
-	size_t start = data.flushedDescriptors_;
-	int writeCount = 0, dedupCount = 0;
-
-	for (size_t index = start; index < descSets.size(); index++) {
-		auto &d = descSets[index];
-
-		// This is where we look up to see if we already have an identical descriptor previously in the array.
-		// We could do a simple custom hash map here that doesn't handle collisions, since those won't matter.
-		// Instead, for now we just check history one item backwards. Good enough, it seems.
-		if (index > start + 1) {
-			if (descSets[index - 1].count == d.count) {
-				if (!memcmp(descData.data() + d.offset, descData.data() + descSets[index - 1].offset, d.count * sizeof(PackedDescriptor))) {
-					d.set = descSets[index - 1].set;
-					dedupCount++;
-					continue;
-				}
-			}
-		}
-
-		if (setsUsed < ARRAY_SIZE(setCache)) {
-			d.set = setCache[setsUsed++];
-		} else {
-			// Allocate in small batches.
-			bool success = pool.Allocate(setCache, ARRAY_SIZE(setCache), layoutsForAlloc);
-			_dbg_assert_(success);
-			d.set = setCache[0];
-			setsUsed = 1;
-		}
-
-		// TODO: Build up bigger batches of writes.
-		const PackedDescriptor *data = descData.begin() + d.offset;
-		int numWrites = 0;
-		int numBuffers = 0;
-		int numImages = 0;
-		for (int i = 0; i < d.count; i++) {
-			if (!data[i].image.view) {  // This automatically also checks for an null buffer due to the union.
-				continue;
-			}
-			switch (this->bindingTypes[i]) {
-			case BindingType::COMBINED_IMAGE_SAMPLER:
-				_dbg_assert_(data[i].image.sampler != VK_NULL_HANDLE);
-				_dbg_assert_(data[i].image.view != VK_NULL_HANDLE);
-				imageInfo[numImages].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-				imageInfo[numImages].imageView = data[i].image.view;
-				imageInfo[numImages].sampler = data[i].image.sampler;
-				writes[numWrites].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-				writes[numWrites].pImageInfo = &imageInfo[numImages];
-				writes[numWrites].pBufferInfo = nullptr;
-				numImages++;
-				break;
-			case BindingType::STORAGE_IMAGE_COMPUTE:
-				_dbg_assert_(data[i].image.view != VK_NULL_HANDLE);
-				imageInfo[numImages].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-				imageInfo[numImages].imageView = data[i].image.view;
-				imageInfo[numImages].sampler = VK_NULL_HANDLE;
-				writes[numWrites].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-				writes[numWrites].pImageInfo = &imageInfo[numImages];
-				writes[numWrites].pBufferInfo = nullptr;
-				numImages++;
-				break;
-			case BindingType::STORAGE_BUFFER_VERTEX:
-			case BindingType::STORAGE_BUFFER_COMPUTE:
-				_dbg_assert_(data[i].buffer.buffer != VK_NULL_HANDLE);
-				bufferInfo[numBuffers].buffer = data[i].buffer.buffer;
-				bufferInfo[numBuffers].range = data[i].buffer.range;
-				bufferInfo[numBuffers].offset = data[i].buffer.offset;
-				writes[numWrites].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-				writes[numWrites].pBufferInfo = &bufferInfo[numBuffers];
-				writes[numWrites].pImageInfo = nullptr;
-				numBuffers++;
-				break;
-			case BindingType::UNIFORM_BUFFER_DYNAMIC_ALL:
-			case BindingType::UNIFORM_BUFFER_DYNAMIC_VERTEX:
-				_dbg_assert_(data[i].buffer.buffer != VK_NULL_HANDLE);
-				bufferInfo[numBuffers].buffer = data[i].buffer.buffer;
-				bufferInfo[numBuffers].range = data[i].buffer.range;
-				bufferInfo[numBuffers].offset = 0;
-				writes[numWrites].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-				writes[numWrites].pBufferInfo = &bufferInfo[numBuffers];
-				writes[numWrites].pImageInfo = nullptr;
-				numBuffers++;
-				break;
-			}
-			writes[numWrites].dstBinding = i;
-			writes[numWrites].dstSet = d.set;
-			numWrites++;
-		}
-
-		vkUpdateDescriptorSets(vulkan->GetDevice(), numWrites, writes, 0, nullptr);
-
-		writeCount++;
-	}
-
-	data.flushedDescriptors_ = (int)descSets.size();
-	profile->descriptorsWritten += writeCount;
-	profile->descriptorsDeduped += dedupCount;
 }

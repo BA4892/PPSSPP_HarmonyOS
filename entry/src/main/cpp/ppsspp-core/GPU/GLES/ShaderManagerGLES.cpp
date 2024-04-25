@@ -24,10 +24,9 @@
 #include <map>
 
 #include "Common/Data/Convert/SmallDataConvert.h"
-#include "Common/Data/Text/I18n.h"
 #include "Common/GPU/OpenGL/GLDebugLog.h"
 #include "Common/GPU/OpenGL/GLFeatures.h"
-#include "Common/LogReporting.h"
+#include "Common/Data/Text/I18n.h"
 #include "Common/Math/math_util.h"
 #include "Common/Math/lin/matrix4x4.h"
 #include "Common/Profiler/Profiler.h"
@@ -35,13 +34,14 @@
 #include "Common/GPU/thin3d.h"
 #include "Common/GPU/OpenGL/GLRenderManager.h"
 #include "Common/System/Display.h"
-#include "Common/System/OSD.h"
 #include "Common/VR/PPSSPPVR.h"
 
 #include "Common/Log.h"
 #include "Common/File/FileUtil.h"
 #include "Common/TimeUtil.h"
 #include "Core/Config.h"
+#include "Core/Host.h"
+#include "Core/Reporting.h"
 #include "Core/System.h"
 #include "GPU/Math3D.h"
 #include "GPU/GPUState.h"
@@ -76,15 +76,12 @@ LinkedShader::LinkedShader(GLRenderManager *render, VShaderID VSID, Shader *vs, 
 		: render_(render), useHWTransform_(useHWTransform) {
 	PROFILE_THIS_SCOPE("shaderlink");
 
-	_assert_(render);
-	_assert_(vs);
-	_assert_(fs);
-
 	vs_ = vs;
 
 	std::vector<GLRShader *> shaders;
 	shaders.push_back(vs->shader);
 	shaders.push_back(fs->shader);
+
 
 	std::vector<GLRProgram::Semantic> semantics;
 	semantics.reserve(7);
@@ -155,7 +152,6 @@ LinkedShader::LinkedShader(GLRenderManager *render, VShaderID VSID, Shader *vs, 
 	queries.push_back({ &u_uvscaleoffset, "u_uvscaleoffset" });
 	queries.push_back({ &u_texclamp, "u_texclamp" });
 	queries.push_back({ &u_texclampoff, "u_texclampoff" });
-	queries.push_back({ &u_texNoAlphaMul, "u_texNoAlphaMul" });
 	queries.push_back({ &u_lightControl, "u_lightControl" });
 
 	for (int i = 0; i < 4; i++) {
@@ -214,17 +210,8 @@ LinkedShader::LinkedShader(GLRenderManager *render, VShaderID VSID, Shader *vs, 
 	dirtyUniforms = DIRTY_ALL_UNIFORMS;
 }
 
-void LinkedShader::Delete() {
-	program->SetDeleteCallback([](void *thiz) {
-		LinkedShader *ls = (LinkedShader *)thiz;
-		delete ls;
-	}, this);
-	render_->DeleteProgram(program);
-	program = nullptr;
-}
-
 LinkedShader::~LinkedShader() {
-	_assert_(program == nullptr);
+	render_->DeleteProgram(program);
 }
 
 // Utility
@@ -295,12 +282,6 @@ static void SetFloat24Uniform3(GLRenderManager *render, GLint *uniform, const ui
 	render->SetUniformF(uniform, 3, f);
 }
 
-static void SetFloat24Uniform3Normalized(GLRenderManager *render, GLint *uniform, const uint32_t data[3]) {
-	float f[4];
-	ExpandFloat24x3ToFloat4AndNormalize(f, data);
-	render->SetUniformF(uniform, 3, f);
-}
-
 static void SetFloatUniform4(GLRenderManager *render, GLint *uniform, float data[4]) {
 	render->SetUniformF(uniform, 4, data);
 }
@@ -343,10 +324,8 @@ static inline void FlipProjMatrix(Matrix4x4 &in, bool useBufferedRendering) {
 static inline bool GuessVRDrawingHUD(bool is2D, bool flatScreen) {
 
 	bool hud = true;
-	//HUD can be disabled in settings
-	if (!g_Config.bRescaleHUD) hud = false;
 	//HUD cannot be rendered in flatscreen
-	else if (flatScreen) hud = false;
+	if (flatScreen) hud = false;
 	//HUD has to be 2D
 	else if (!is2D) hud = false;
 	//HUD has to be blended
@@ -357,14 +336,8 @@ static inline bool GuessVRDrawingHUD(bool is2D, bool flatScreen) {
 	else if (gstate.isClearModeDepthMask()) hud = false;
 	//HUD texture has to contain alpha channel
 	else if (!gstate.isTextureAlphaUsed()) hud = false;
-	//HUD texture cannot be in 5551 format
-	else if (gstate.getTextureFormat() == GETextureFormat::GE_TFMT_5551) hud = false;
-	//HUD texture cannot be in CLUT16 format
-	else if (gstate.getTextureFormat() == GETextureFormat::GE_TFMT_CLUT16) hud = false;
-	//HUD texture cannot be in CLUT32 format
-	else if (gstate.getTextureFormat() == GETextureFormat::GE_TFMT_CLUT32) hud = false;
 	//HUD cannot have full texture alpha
-	else if (gstate_c.textureFullAlpha && gstate.getTextureFormat() != GETextureFormat::GE_TFMT_CLUT4) hud = false;
+	else if (gstate_c.textureFullAlpha) hud = false;
 	//HUD must have full vertex alpha
 	else if (!gstate_c.vertexFullAlpha && gstate.getDepthTestFunction() == GE_COMP_NEVER) hud = false;
 	//HUD cannot render FB screenshot
@@ -384,7 +357,7 @@ void LinkedShader::use(const ShaderID &VSID) {
 	// Note that we no longer track attr masks here - we do it for the input layouts instead.
 }
 
-void LinkedShader::UpdateUniforms(const ShaderID &vsid, bool useBufferedRendering, const ShaderLanguageDesc &shaderLanguage) {
+void LinkedShader::UpdateUniforms(u32 vertType, const ShaderID &vsid, bool useBufferedRendering, const ShaderLanguageDesc &shaderLanguage) {
 	u64 dirty = dirtyUniforms & availableUniforms;
 	dirtyUniforms = 0;
 
@@ -430,7 +403,9 @@ void LinkedShader::UpdateUniforms(const ShaderID &vsid, bool useBufferedRenderin
 			} else {
 				UpdateVRProjection(gstate.projMatrix, leftEyeMatrix.m, rightEyeMatrix.m);
 			}
-			UpdateVRParams(gstate.projMatrix);
+			float m4x4[16];
+			ConvertMatrix4x3To4x4Transposed(m4x4, gstate.viewMatrix);
+			UpdateVRParams(gstate.projMatrix, m4x4);
 
 			FlipProjMatrix(leftEyeMatrix, useBufferedRendering);
 			FlipProjMatrix(rightEyeMatrix, useBufferedRendering);
@@ -447,7 +422,7 @@ void LinkedShader::UpdateUniforms(const ShaderID &vsid, bool useBufferedRenderin
 		ScaleProjMatrix(flippedMatrix, useBufferedRendering);
 
 		render_->SetUniformM4x4(&u_proj, flippedMatrix.m);
-		render_->SetUniformF1(&u_rotation, useBufferedRendering ? 0 : (float)g_display.rotation);
+		render_->SetUniformF1(&u_rotation, useBufferedRendering ? 0 : (float)g_display_rotation);
 	}
 	if (dirty & DIRTY_PROJTHROUGHMATRIX) {
 		Matrix4x4 proj_through;
@@ -460,14 +435,6 @@ void LinkedShader::UpdateUniforms(const ShaderID &vsid, bool useBufferedRenderin
 	}
 	if (dirty & DIRTY_TEXENV) {
 		SetColorUniform3(render_, &u_texenv, gstate.texenvcolor);
-	}
-	if (dirty & DIRTY_TEX_ALPHA_MUL) {
-		bool doTextureAlpha = gstate.isTextureAlphaUsed();
-		if (gstate_c.textureFullAlpha && gstate.getTextureFunction() != GE_TEXFUNC_REPLACE) {
-			doTextureAlpha = false;
-		}
-		float noAlphaMul[2] = { doTextureAlpha ? 0.0f : 1.0f, gstate.isColorDoublingEnabled() ? 2.0f : 1.0f };
-		render_->SetUniformF(&u_texNoAlphaMul, 2, noAlphaMul);
 	}
 	if (dirty & DIRTY_ALPHACOLORREF) {
 		if (shaderLanguage.bitwiseOps) {
@@ -505,16 +472,12 @@ void LinkedShader::UpdateUniforms(const ShaderID &vsid, bool useBufferedRenderin
 		render_->SetUniformF(&u_fogcoef, 2, fogcoef);
 	}
 	if (dirty & DIRTY_UVSCALEOFFSET) {
-		float widthFactor = 1.0f;
-		float heightFactor = 1.0f;
-		if (gstate_c.textureIsFramebuffer) {
-			const float invW = 1.0f / (float)gstate_c.curTextureWidth;
-			const float invH = 1.0f / (float)gstate_c.curTextureHeight;
-			const int w = gstate.getTextureWidth(0);
-			const int h = gstate.getTextureHeight(0);
-			widthFactor = (float)w * invW;
-			heightFactor = (float)h * invH;
-		}
+		const float invW = 1.0f / (float)gstate_c.curTextureWidth;
+		const float invH = 1.0f / (float)gstate_c.curTextureHeight;
+		const int w = gstate.getTextureWidth(0);
+		const int h = gstate.getTextureHeight(0);
+		const float widthFactor = (float)w * invW;
+		const float heightFactor = (float)h * invH;
 		float uvscaleoff[4];
 		if (gstate_c.submitType == SubmitType::HW_BEZIER || gstate_c.submitType == SubmitType::HW_SPLINE) {
 			// When we are generating UV coordinates through the bezier/spline, we need to apply the scaling.
@@ -591,8 +554,7 @@ void LinkedShader::UpdateUniforms(const ShaderID &vsid, bool useBufferedRenderin
 		float vpZCenter = gstate.getViewportZCenter();
 
 		// These are just the reverse of the formulas in GPUStateUtils.
-		float halfActualZRange = InfToZero(gstate_c.vpDepthScale != 0.0f ? vpZScale / gstate_c.vpDepthScale : 0.0f);
-		float inverseDepthScale = InfToZero(gstate_c.vpDepthScale != 0.0f ? 1.0f / gstate_c.vpDepthScale : 0.0f);
+		float halfActualZRange = vpZScale / gstate_c.vpDepthScale;
 		float minz = -((gstate_c.vpZOffset * halfActualZRange) - vpZCenter) - halfActualZRange;
 		float viewZScale = halfActualZRange;
 		float viewZCenter = minz + halfActualZRange;
@@ -602,7 +564,7 @@ void LinkedShader::UpdateUniforms(const ShaderID &vsid, bool useBufferedRenderin
 			viewZCenter = vpZCenter;
 		}
 
-		float data[4] = { viewZScale, viewZCenter, gstate_c.vpZOffset, inverseDepthScale };
+		float data[4] = { viewZScale, viewZCenter, gstate_c.vpZOffset, 1.0f / gstate_c.vpDepthScale };
 		SetFloatUniform4(render_, &u_depthRange, data);
 	}
 	if (dirty & DIRTY_CULLRANGE) {
@@ -664,12 +626,21 @@ void LinkedShader::UpdateUniforms(const ShaderID &vsid, bool useBufferedRenderin
 	for (int i = 0; i < 4; i++) {
 		if (dirty & (DIRTY_LIGHT0 << i)) {
 			if (gstate.isDirectionalLight(i)) {
-				// Prenormalize for cheaper calculations in shader
-				SetFloat24Uniform3Normalized(render_, &u_lightpos[i], &gstate.lpos[i * 3]);
+				// Prenormalize
+				float x = getFloat24(gstate.lpos[i * 3 + 0]);
+				float y = getFloat24(gstate.lpos[i * 3 + 1]);
+				float z = getFloat24(gstate.lpos[i * 3 + 2]);
+				float len = sqrtf(x*x + y*y + z*z);
+				if (len == 0.0f)
+					len = 1.0f;
+				else
+					len = 1.0f / len;
+				float vec[3] = { x * len, y * len, z * len };
+				render_->SetUniformF(&u_lightpos[i], 3, vec);
 			} else {
 				SetFloat24Uniform3(render_, &u_lightpos[i], &gstate.lpos[i * 3]);
 			}
-			if (u_lightdir[i] != -1) SetFloat24Uniform3Normalized(render_, &u_lightdir[i], &gstate.ldir[i * 3]);
+			if (u_lightdir[i] != -1) SetFloat24Uniform3(render_, &u_lightdir[i], &gstate.ldir[i * 3]);
 			if (u_lightatt[i] != -1) SetFloat24Uniform3(render_, &u_lightatt[i], &gstate.latt[i * 3]);
 			if (u_lightangle_spotCoef[i] != -1) {
 				float lightangle_spotCoef[2] = { getFloat24(gstate.lcutoff[i]), getFloat24(gstate.lconv[i]) };
@@ -705,7 +676,7 @@ ShaderManagerGLES::~ShaderManagerGLES() {
 void ShaderManagerGLES::Clear() {
 	DirtyLastShader();
 	for (auto iter = linkedShaderCache_.begin(); iter != linkedShaderCache_.end(); ++iter) {
-		iter->ls->Delete();
+		delete iter->ls;
 	}
 	fsCache_.Iterate([&](const FShaderID &key, Shader *shader) {
 		delete shader;
@@ -716,10 +687,10 @@ void ShaderManagerGLES::Clear() {
 	linkedShaderCache_.clear();
 	fsCache_.Clear();
 	vsCache_.Clear();
-	DirtyLastShader();
+	DirtyShader();
 }
 
-void ShaderManagerGLES::ClearShaders() {
+void ShaderManagerGLES::ClearCache(bool deleteThem) {
 	// TODO: Recreate all from the diskcache when we come back.
 	Clear();
 }
@@ -735,24 +706,26 @@ void ShaderManagerGLES::DeviceRestore(Draw::DrawContext *draw) {
 	draw_ = draw;
 }
 
-void ShaderManagerGLES::DirtyLastShader() {
+void ShaderManagerGLES::DirtyShader() {
 	// Forget the last shader ID
 	lastFSID_.set_invalid();
 	lastVSID_.set_invalid();
+	DirtyLastShader();
 	gstate_c.Dirty(DIRTY_ALL_UNIFORMS | DIRTY_VERTEXSHADER_STATE | DIRTY_FRAGMENTSHADER_STATE);
 	shaderSwitchDirtyUniforms_ = 0;
+}
+
+void ShaderManagerGLES::DirtyLastShader() {
 	lastShader_ = nullptr;
 	lastVShaderSame_ = false;
 }
 
-// Can only fail by failing to generate the code (bad FSID).
-// Any actual failures driver-side happens later in the render manager.
 Shader *ShaderManagerGLES::CompileFragmentShader(FShaderID FSID) {
 	uint64_t uniformMask;
 	std::string errorString;
 	FragmentShaderFlags flags;
 	if (!GenerateFragmentShader(FSID, codeBuffer_, draw_->GetShaderLanguageDesc(), draw_->GetBugs(), &uniformMask, &flags, &errorString)) {
-		ERROR_LOG_REPORT(G3D, "FS shader gen error: %s (%s: %08x:%08x)", errorString.c_str(), "GLES", FSID.d[0], FSID.d[1]);
+		ERROR_LOG(G3D, "Shader gen error: %s", errorString.c_str());
 		return nullptr;
 	}
 	_assert_msg_(strlen(codeBuffer_) < CODE_BUFFER_SIZE, "FS length error: %d", (int)strlen(codeBuffer_));
@@ -761,8 +734,6 @@ Shader *ShaderManagerGLES::CompileFragmentShader(FShaderID FSID) {
 	return new Shader(render_, codeBuffer_, desc, params);
 }
 
-// Can only fail by failing to generate the code (bad VSID).
-// Any actual failures driver-side happens later in the render manager.
 Shader *ShaderManagerGLES::CompileVertexShader(VShaderID VSID) {
 	bool useHWTransform = VSID.Bit(VS_BIT_USE_HW_TRANSFORM);
 	uint32_t attrMask;
@@ -770,7 +741,7 @@ Shader *ShaderManagerGLES::CompileVertexShader(VShaderID VSID) {
 	std::string errorString;
 	VertexShaderFlags flags;
 	if (!GenerateVertexShader(VSID, codeBuffer_, draw_->GetShaderLanguageDesc(), draw_->GetBugs(), &attrMask, &uniformMask, &flags, &errorString)) {
-		ERROR_LOG_REPORT(G3D, "VS shader gen error: %s (%s: %08x:%08x)", errorString.c_str(), "GLES", VSID.d[0], VSID.d[1]);
+		ERROR_LOG(G3D, "Shader gen error: %s", errorString.c_str());
 		return nullptr;
 	}
 	_assert_msg_(strlen(codeBuffer_) < CODE_BUFFER_SIZE, "VS length error: %d", (int)strlen(codeBuffer_));
@@ -780,10 +751,10 @@ Shader *ShaderManagerGLES::CompileVertexShader(VShaderID VSID) {
 	return new Shader(render_, codeBuffer_, desc, params);
 }
 
-Shader *ShaderManagerGLES::ApplyVertexShader(bool useHWTransform, bool useHWTessellation, VertexDecoder *decoder, bool weightsAsFloat, bool useSkinInDecode, VShaderID *VSID) {
+Shader *ShaderManagerGLES::ApplyVertexShader(bool useHWTransform, bool useHWTessellation, u32 vertType, bool weightsAsFloat, bool useSkinInDecode, VShaderID *VSID) {
 	if (gstate_c.IsDirty(DIRTY_VERTEXSHADER_STATE)) {
 		gstate_c.Clean(DIRTY_VERTEXSHADER_STATE);
-		ComputeVertexShaderID(VSID, decoder, useHWTransform, useHWTessellation, weightsAsFloat, useSkinInDecode);
+		ComputeVertexShaderID(VSID, vertType, useHWTransform, useHWTessellation, weightsAsFloat, useSkinInDecode);
 	} else {
 		*VSID = lastVSID_;
 	}
@@ -796,35 +767,35 @@ Shader *ShaderManagerGLES::ApplyVertexShader(bool useHWTransform, bool useHWTess
 	}
 	lastVSID_ = *VSID;
 
-	Shader *vs;
-	if (vsCache_.Get(*VSID, &vs)) {
-		return vs;
-	}
+	Shader *vs = vsCache_.Get(*VSID);
+	if (!vs)	{
+		// Vertex shader not in cache. Let's compile it.
+		vs = CompileVertexShader(*VSID);
+		if (!vs || vs->Failed()) {
+			auto gr = GetI18NCategory("Graphics");
+			ERROR_LOG(G3D, "Vertex shader generation failed, falling back to software transform");
+			if (!g_Config.bHideSlowWarnings) {
+				host->NotifyUserMessage(gr->T("hardware transform error - falling back to software"), 2.5f, 0xFF3030FF);
+			}
+			delete vs;
 
-	// Vertex shader not in cache. Let's compile it.
-	vs = CompileVertexShader(*VSID);
-	if (!vs) {
-		ERROR_LOG(G3D, "Vertex shader generation failed, falling back to software transform");
-		if (!g_Config.bHideSlowWarnings) {
-			auto gr = GetI18NCategory(I18NCat::GRAPHICS);
-			g_OSD.Show(OSDType::MESSAGE_ERROR, gr->T("hardware transform error - falling back to software"), 2.5f);
+			// TODO: Look for existing shader with the appropriate ID, use that instead of generating a new one - however, need to make sure
+			// that that shader ID is not used when computing the linked shader ID below, because then IDs won't match
+			// next time and we'll do this over and over...
+
+			// Can still work with software transform.
+			VShaderID vsidTemp;
+			ComputeVertexShaderID(&vsidTemp, vertType, false, false, weightsAsFloat, true);
+			vs = CompileVertexShader(vsidTemp);
 		}
 
-		// TODO: Look for existing shader with the appropriate ID, use that instead of generating a new one - however, need to make sure
-		// that that shader ID is not used when computing the linked shader ID below, because then IDs won't match
-		// next time and we'll do this over and over...
-
-		// Can still work with software transform.
-		VShaderID vsidTemp;
-		ComputeVertexShaderID(&vsidTemp, decoder, false, false, weightsAsFloat, true);
-		vs = CompileVertexShader(vsidTemp);
+		vsCache_.Insert(*VSID, vs);
+		diskCacheDirty_ = true;
 	}
-
-	vsCache_.Insert(*VSID, vs);
 	return vs;
 }
 
-LinkedShader *ShaderManagerGLES::ApplyFragmentShader(VShaderID VSID, Shader *vs, const ComputedPipelineState &pipelineState, bool useBufferedRendering) {
+LinkedShader *ShaderManagerGLES::ApplyFragmentShader(VShaderID VSID, Shader *vs, const ComputedPipelineState &pipelineState, u32 vertType, bool useBufferedRendering) {
 	uint64_t dirty = gstate_c.GetDirtyUniforms();
 	if (dirty) {
 		if (lastShader_)
@@ -842,23 +813,20 @@ LinkedShader *ShaderManagerGLES::ApplyFragmentShader(VShaderID VSID, Shader *vs,
 	}
 
 	if (lastVShaderSame_ && FSID == lastFSID_) {
-		lastShader_->UpdateUniforms(VSID, useBufferedRendering, draw_->GetShaderLanguageDesc());
+		lastShader_->UpdateUniforms(vertType, VSID, useBufferedRendering, draw_->GetShaderLanguageDesc());
 		return lastShader_;
 	}
 
 	lastFSID_ = FSID;
 
-	Shader *fs;
-	if (!fsCache_.Get(FSID, &fs)) {
+	Shader *fs = fsCache_.Get(FSID);
+	if (!fs)	{
 		// Fragment shader not in cache. Let's compile it.
 		// Can't really tell if we succeeded since the compile is on the GPU thread later.
 		// Could fail to generate, in which case we're kinda screwed.
 		fs = CompileFragmentShader(FSID);
-		if (!fs) {
-			ERROR_LOG(G3D, "Failed to generate fragment shader with ID %08x:%08x", FSID.d[0], FSID.d[1]);
-			// Still insert it so we don't end up spamming generation.
-		}
 		fsCache_.Insert(FSID, fs);
+		diskCacheDirty_ = true;
 	}
 
 	// Okay, we have both shaders. Let's see if there's a linked one.
@@ -877,12 +845,8 @@ LinkedShader *ShaderManagerGLES::ApplyFragmentShader(VShaderID VSID, Shader *vs,
 
 	if (ls == nullptr) {
 		_dbg_assert_(FSID.Bit(FS_BIT_LMODE) == VSID.Bit(VS_BIT_LMODE));
+		_dbg_assert_(FSID.Bit(FS_BIT_DO_TEXTURE) == VSID.Bit(VS_BIT_DO_TEXTURE));
 		_dbg_assert_(FSID.Bit(FS_BIT_FLATSHADE) == VSID.Bit(VS_BIT_FLATSHADE));
-
-		if (vs == nullptr || fs == nullptr) {
-			// Can't draw. This shouldn't really happen (but can happen if fragment shader generation fails)
-			return nullptr;
-		}
 
 		// Check if we can link these.
 		ls = new LinkedShader(render_, VSID, vs, FSID, fs, vs->UseHWTransform());
@@ -892,7 +856,7 @@ LinkedShader *ShaderManagerGLES::ApplyFragmentShader(VShaderID VSID, Shader *vs,
 	} else {
 		ls->use(VSID);
 	}
-	ls->UpdateUniforms(VSID, useBufferedRendering, draw_->GetShaderLanguageDesc());
+	ls->UpdateUniforms(vertType, VSID, useBufferedRendering, draw_->GetShaderLanguageDesc());
 
 	lastShader_ = ls;
 	return ls;
@@ -914,18 +878,22 @@ std::vector<std::string> ShaderManagerGLES::DebugGetShaderIDs(DebugShaderType ty
 	std::vector<std::string> ids;
 	switch (type) {
 	case SHADER_TYPE_VERTEX:
-		vsCache_.Iterate([&](const VShaderID &id, Shader *shader) {
-			std::string idstr;
-			id.ToString(&idstr);
-			ids.push_back(idstr);
-		});
+		{
+			vsCache_.Iterate([&](const VShaderID &id, Shader *shader) {
+				std::string idstr;
+				id.ToString(&idstr);
+				ids.push_back(idstr);
+			});
+		}
 		break;
 	case SHADER_TYPE_FRAGMENT:
-		fsCache_.Iterate([&](const FShaderID &id, Shader *shader) {
-			std::string idstr;
-			id.ToString(&idstr);
-			ids.push_back(idstr);
-		});
+		{
+			fsCache_.Iterate([&](const FShaderID &id, Shader *shader) {
+				std::string idstr;
+				id.ToString(&idstr);
+				ids.push_back(idstr);
+			});
+		}
 		break;
 	default:
 		break;
@@ -939,22 +907,14 @@ std::string ShaderManagerGLES::DebugGetShaderString(std::string id, DebugShaderT
 	switch (type) {
 	case SHADER_TYPE_VERTEX:
 	{
-		Shader *vs;
-		if (vsCache_.Get(VShaderID(shaderId), &vs) && vs) {
-			return vs->GetShaderString(stringType, shaderId);
-		} else {
-			return "";
-		}
+		Shader *vs = vsCache_.Get(VShaderID(shaderId));
+		return vs ? vs->GetShaderString(stringType, shaderId) : "";
 	}
 
 	case SHADER_TYPE_FRAGMENT:
 	{
-		Shader *fs;
-		if (fsCache_.Get(FShaderID(shaderId), &fs) && fs) {
-			return fs->GetShaderString(stringType, shaderId);
-		} else {
-			return "";
-		}
+		Shader *fs = fsCache_.Get(FShaderID(shaderId));
+		return fs->GetShaderString(stringType, shaderId);
 	}
 	default:
 		return "N/A";
@@ -972,74 +932,30 @@ std::string ShaderManagerGLES::DebugGetShaderString(std::string id, DebugShaderT
 // If things like GPU supported features have changed since the last time, we discard the cache
 // as sometimes these features might have an effect on the ID bits.
 
-enum class CacheDetectFlags {
-	EQUAL_DEPTH = 1,
-};
-
 #define CACHE_HEADER_MAGIC 0x83277592
-#define CACHE_VERSION 36
-
+#define CACHE_VERSION 17
 struct CacheHeader {
 	uint32_t magic;
 	uint32_t version;
 	uint32_t useFlags;
-	uint32_t detectFlags;
+	uint32_t reserved;
 	int numVertexShaders;
 	int numFragmentShaders;
 	int numLinkedPrograms;
 };
 
-bool ShaderManagerGLES::LoadCacheFlags(File::IOFile &f, DrawEngineGLES *drawEngine) {
-	CacheHeader header;
-	if (!f.ReadArray(&header, 1)) {
-		return false;
-	}
-	if (header.magic != CACHE_HEADER_MAGIC || header.version != CACHE_VERSION) {
-		return false;
-	}
-
-	if ((header.detectFlags & (uint32_t)CacheDetectFlags::EQUAL_DEPTH) != 0) {
-		drawEngine->SetEverUsedExactEqualDepth(true);
-	}
-
-	return true;
-}
-
-bool ShaderManagerGLES::LoadCache(File::IOFile &f) {
-	// TODO: Get rid of this struct.
-	struct {
-		std::vector<VShaderID> vert;
-		std::vector<FShaderID> frag;
-		std::vector<std::pair<VShaderID, FShaderID>> link;
-
-		size_t vertPos = 0;
-		size_t fragPos = 0;
-		size_t linkPos = 0;
-		double start;
-
-		void Clear() {
-			vert.clear();
-			frag.clear();
-			link.clear();
-			vertPos = 0;
-			fragPos = 0;
-			linkPos = 0;
-		}
-
-		bool Done() {
-			return vertPos >= vert.size() && fragPos >= frag.size() && linkPos >= link.size();
-		}
-	} diskCachePending_;
-
+void ShaderManagerGLES::Load(const Path &filename) {
+	File::IOFile f(filename, "rb");
 	u64 sz = f.GetSize();
-	f.Seek(0, SEEK_SET);
+	if (!f.IsOpen()) {
+		return;
+	}
 	CacheHeader header;
 	if (!f.ReadArray(&header, 1)) {
-		return false;
+		return;
 	}
-	// We don't recheck the version, done in LoadCacheFlags().
-	if (header.useFlags != gstate_c.GetUseFlags()) {
-		return false;
+	if (header.magic != CACHE_HEADER_MAGIC || header.version != CACHE_VERSION || header.useFlags != gstate_c.GetUseFlags()) {
+		return;
 	}
 	diskCachePending_.start = time_now_d();
 	diskCachePending_.Clear();
@@ -1047,7 +963,7 @@ bool ShaderManagerGLES::LoadCache(File::IOFile &f) {
 	// Sanity check the file contents
 	if (header.numFragmentShaders > 1000 || header.numVertexShaders > 1000 || header.numLinkedPrograms > 1000) {
 		ERROR_LOG(G3D, "Corrupt shader cache file header, aborting.");
-		return false;
+		return;
 	}
 
 	// Also make sure the size makes sense, in case there's corruption.
@@ -1057,34 +973,40 @@ bool ShaderManagerGLES::LoadCache(File::IOFile &f) {
 	expectedSize += header.numLinkedPrograms * (sizeof(VShaderID) + sizeof(FShaderID));
 	if (sz != expectedSize) {
 		ERROR_LOG(G3D, "Shader cache file is wrong size: %lld instead of %lld", sz, expectedSize);
-		return false;
+		return;
 	}
 
 	diskCachePending_.vert.resize(header.numVertexShaders);
 	if (!f.ReadArray(&diskCachePending_.vert[0], header.numVertexShaders)) {
 		diskCachePending_.vert.clear();
-		return false;
+		return;
 	}
 
 	diskCachePending_.frag.resize(header.numFragmentShaders);
 	if (!f.ReadArray(&diskCachePending_.frag[0], header.numFragmentShaders)) {
 		diskCachePending_.vert.clear();
 		diskCachePending_.frag.clear();
-		return false;
+		return;
 	}
 
 	for (int i = 0; i < header.numLinkedPrograms; i++) {
 		VShaderID vsid;
 		FShaderID fsid;
 		if (!f.ReadArray(&vsid, 1)) {
-			return false;
+			return;
 		}
 		if (!f.ReadArray(&fsid, 1)) {
-			return false;
+			return;
 		}
 		diskCachePending_.link.emplace_back(vsid, fsid);
 	}
 
+	// Actual compilation happens in ContinuePrecompile(), called by GPU_GLES's IsReady.
+	NOTICE_LOG(G3D, "Precompiling the shader cache from '%s'", filename.c_str());
+	diskCacheDirty_ = false;
+}
+
+bool ShaderManagerGLES::ContinuePrecompile(float sliceTime) {
 	auto &pending = diskCachePending_;
 	if (pending.Done()) {
 		return true;
@@ -1093,10 +1015,17 @@ bool ShaderManagerGLES::LoadCache(File::IOFile &f) {
 	PSP_SetLoading("Compiling shaders...");
 
 	double start = time_now_d();
+	// Let's try to keep it under sliceTime if possible.
+	double end = start + sliceTime;
 
 	for (size_t &i = pending.vertPos; i < pending.vert.size(); i++) {
+		if (time_now_d() >= end) {
+			// We'll finish later.
+			return false;
+		}
+
 		const VShaderID &id = pending.vert[i];
-		if (!vsCache_.ContainsKey(id)) {
+		if (!vsCache_.Get(id)) {
 			if (id.Bit(VS_BIT_IS_THROUGH) && id.Bit(VS_BIT_USE_HW_TRANSFORM)) {
 				// Clearly corrupt, bailing.
 				ERROR_LOG_REPORT(G3D, "Corrupt shader cache: Both IS_THROUGH and USE_HW_TRANSFORM set.");
@@ -1105,7 +1034,7 @@ bool ShaderManagerGLES::LoadCache(File::IOFile &f) {
 			}
 
 			Shader *vs = CompileVertexShader(id);
-			if (!vs) {
+			if (vs->Failed()) {
 				// Give up on using the cache, just bail. We can't safely create the fallback shaders here
 				// without trying to deduce the vertType from the VSID.
 				ERROR_LOG(G3D, "Failed to compile a vertex shader loading from cache. Skipping rest of shader cache.");
@@ -1120,31 +1049,29 @@ bool ShaderManagerGLES::LoadCache(File::IOFile &f) {
 	}
 
 	for (size_t &i = pending.fragPos; i < pending.frag.size(); i++) {
+		if (time_now_d() >= end) {
+			// We'll finish later.
+			return false;
+		}
+
 		const FShaderID &id = pending.frag[i];
-		if (!fsCache_.ContainsKey(id)) {
-			Shader *fs = CompileFragmentShader(id);
-			if (!fs) {
-				// Give up on using the cache - something went wrong.
-				// We'll still keep the shaders we generated so far around.
-				ERROR_LOG(G3D, "Failed to compile a fragment shader loading from cache. Skipping rest of shader cache.");
-				delete fs;
-				pending.Clear();
-				return false;
-			}
-			fsCache_.Insert(id, fs);
+		if (!fsCache_.Get(id)) {
+			fsCache_.Insert(id, CompileFragmentShader(id));
 		} else {
 			WARN_LOG(G3D, "Duplicate fragment shader found in GL shader cache, ignoring");
 		}
 	}
 
-	linkedShaderCache_.reserve(pending.link.size() - pending.linkPos);
 	for (size_t &i = pending.linkPos; i < pending.link.size(); i++) {
+		if (time_now_d() >= end) {
+			// We'll finish later.
+			return false;
+		}
+
 		const VShaderID &vsid = pending.link[i].first;
 		const FShaderID &fsid = pending.link[i].second;
-		Shader *vs = nullptr;
-		Shader *fs = nullptr;
-		vsCache_.Get(vsid, &vs);
-		fsCache_.Get(fsid, &fs);
+		Shader *vs = vsCache_.Get(vsid);
+		Shader *fs = fsCache_.Get(fsid);
 		if (vs && fs) {
 			LinkedShader *ls = new LinkedShader(render_, vsid, vs, fsid, fs, vs->UseHWTransform(), true);
 			LinkedShaderCacheEntry entry(vs, fs, ls);
@@ -1161,7 +1088,14 @@ bool ShaderManagerGLES::LoadCache(File::IOFile &f) {
 	return true;
 }
 
-void ShaderManagerGLES::SaveCache(const Path &filename, DrawEngineGLES *drawEngine) {
+void ShaderManagerGLES::CancelPrecompile() {
+	diskCachePending_.Clear();
+}
+
+void ShaderManagerGLES::Save(const Path &filename) {
+	if (!diskCacheDirty_) {
+		return;
+	}
 	if (linkedShaderCache_.empty()) {
 		return;
 	}
@@ -1169,14 +1103,13 @@ void ShaderManagerGLES::SaveCache(const Path &filename, DrawEngineGLES *drawEngi
 	FILE *f = File::OpenCFile(filename, "wb");
 	if (!f) {
 		// Can't save, give up for now.
+		diskCacheDirty_ = false;
 		return;
 	}
 	CacheHeader header;
 	header.magic = CACHE_HEADER_MAGIC;
 	header.version = CACHE_VERSION;
-	header.detectFlags = 0;
-	if (drawEngine->EverUsedExactEqualDepth())
-		header.detectFlags |= (uint32_t)CacheDetectFlags::EQUAL_DEPTH;
+	header.reserved = 0;
 	header.useFlags = gstate_c.GetUseFlags();
 	header.numVertexShaders = GetNumVertexShaders();
 	header.numFragmentShaders = GetNumFragmentShaders();
@@ -1188,7 +1121,7 @@ void ShaderManagerGLES::SaveCache(const Path &filename, DrawEngineGLES *drawEngi
 	fsCache_.Iterate([&](const ShaderID &id, Shader *shader) {
 		fwrite(&id, 1, sizeof(id), f);
 	});
-	for (const auto &iter : linkedShaderCache_) {
+	for (auto iter : linkedShaderCache_) {
 		ShaderID vsid, fsid;
 		vsCache_.Iterate([&](const ShaderID &id, Shader *shader) {
 			if (iter.vs == shader)
@@ -1202,4 +1135,5 @@ void ShaderManagerGLES::SaveCache(const Path &filename, DrawEngineGLES *drawEngi
 		fwrite(&fsid, 1, sizeof(fsid), f);
 	}
 	fclose(f);
+	diskCacheDirty_ = false;
 }

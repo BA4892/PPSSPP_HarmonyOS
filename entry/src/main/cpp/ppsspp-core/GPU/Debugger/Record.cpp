@@ -49,7 +49,7 @@
 namespace GPURecord {
 
 static bool active = false;
-static std::atomic<bool> nextFrame = false;
+static bool nextFrame = false;
 static int flipLastAction = -1;
 static int flipFinishAt = -1;
 static uint32_t lastEdramTrans = 0x400;
@@ -287,7 +287,7 @@ static const u8 *mymemmem(const u8 *haystack, size_t off, size_t hlen, const u8 
 			p++;
 			alignp();
 		}
-	}, 0, range, 128 * 1024, TaskPriority::LOW);
+	}, 0, range, 128 * 1024);
 
 	return result;
 }
@@ -601,20 +601,18 @@ bool IsActivePending() {
 	return nextFrame || active;
 }
 
-bool RecordNextFrame(const std::function<void(const Path &)> callback) {
+bool Activate() {
 	if (!nextFrame) {
+		nextFrame = true;
 		flipLastAction = gpuStats.numFlips;
 		flipFinishAt = -1;
-		writeCallback = callback;
-		nextFrame = true;
 		return true;
 	}
 	return false;
 }
 
-void ClearCallback() {
-	// Not super thread safe..
-	writeCallback = nullptr;
+void SetCallback(const std::function<void(const Path &)> callback) {
+	writeCallback = callback;
 }
 
 static void FinishRecording() {
@@ -630,9 +628,8 @@ static void FinishRecording() {
 	flipFinishAt = -1;
 	lastEdramTrans = 0x400;
 
-	if (writeCallback) {
+	if (writeCallback)
 		writeCallback(filename);
-	}
 	writeCallback = nullptr;
 }
 

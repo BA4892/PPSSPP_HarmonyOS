@@ -43,6 +43,7 @@
 #include "RegCache.h"
 #include "Jit.h"
 
+#include "Core/Host.h"
 #include "Core/Debugger/Breakpoints.h"
 
 namespace MIPSComp
@@ -91,19 +92,7 @@ u32 JitBreakpoint(uint32_t addr)
 	return 1;
 }
 
-static u32 JitMemCheck(u32 addr, u32 pc) {
-	// Should we skip this breakpoint?
-	if (CBreakPoints::CheckSkipFirst() == currentMIPS->pc)
-		return 0;
-
-	// Did we already hit one?
-	if (coreState != CORE_RUNNING && coreState != CORE_NEXTFRAME)
-		return 1;
-
-	// Note: pc may be the delay slot.
-	CBreakPoints::ExecOpMemCheck(addr, pc);
-	return coreState == CORE_RUNNING || coreState == CORE_NEXTFRAME ? 0 : 1;
-}
+extern void JitMemCheckCleanup();
 
 static void JitLogMiss(MIPSOpcode op)
 {
@@ -144,14 +133,9 @@ void Jit::DoState(PointerWrap &p) {
 		return;
 
 	Do(p, js.startDefaultPrefix);
-	if (p.mode == PointerWrap::MODE_READ && !js.startDefaultPrefix) {
-		WARN_LOG(CPU, "Jit: An uneaten prefix was previously detected. Jitting in unknown-prefix mode.");
-	}
 	if (s >= 2) {
 		Do(p, js.hasSetRounding);
-		if (p.mode == PointerWrap::MODE_READ) {
-			js.lastSetRounding = 0;
-		}
+		js.lastSetRounding = 0;
 	} else {
 		js.hasSetRounding = 1;
 	}
@@ -182,15 +166,6 @@ void Jit::FlushAll() {
 }
 
 void Jit::FlushPrefixV() {
-	if (js.startDefaultPrefix && !js.blockWrotePrefixes && js.HasNoPrefix()) {
-		// They started default, we never modified in memory, and they're default now.
-		// No reason to modify memory.  This is common at end of blocks.  Just clear dirty.
-		js.prefixSFlag = (JitState::PrefixState)(js.prefixSFlag & ~JitState::PREFIX_DIRTY);
-		js.prefixTFlag = (JitState::PrefixState)(js.prefixTFlag & ~JitState::PREFIX_DIRTY);
-		js.prefixDFlag = (JitState::PrefixState)(js.prefixDFlag & ~JitState::PREFIX_DIRTY);
-		return;
-	}
-
 	if ((js.prefixSFlag & JitState::PREFIX_DIRTY) != 0) {
 		MOV(32, MIPSSTATE_VAR(vfpuCtrl[VFPU_CTRL_SPREFIX]), Imm32(js.prefixS));
 		js.prefixSFlag = (JitState::PrefixState) (js.prefixSFlag & ~JitState::PREFIX_DIRTY);
@@ -205,9 +180,6 @@ void Jit::FlushPrefixV() {
 		MOV(32, MIPSSTATE_VAR(vfpuCtrl[VFPU_CTRL_DPREFIX]), Imm32(js.prefixD));
 		js.prefixDFlag = (JitState::PrefixState) (js.prefixDFlag & ~JitState::PREFIX_DIRTY);
 	}
-
-	// If we got here, we must've written prefixes to memory in this block.
-	js.blockWrotePrefixes = true;
 }
 
 void Jit::WriteDowncount(int offset) {
@@ -315,7 +287,6 @@ void Jit::Compile(u32 em_address) {
 	int block_num = blocks.AllocateBlock(em_address);
 	JitBlock *b = blocks.GetBlock(block_num);
 	DoJit(em_address, b);
-	_assert_msg_(b->originalAddress == em_address, "original %08x != em_address %08x (block %d)", b->originalAddress, em_address, b->blockNum);
 	blocks.FinalizeBlock(block_num, jo.enableBlocklink);
 
 	EndWrite();
@@ -361,8 +332,7 @@ MIPSOpcode Jit::GetOffsetInstruction(int offset) {
 
 const u8 *Jit::DoJit(u32 em_address, JitBlock *b) {
 	js.cancel = false;
-	js.blockStart = em_address;
-	js.compilerPC = em_address;
+	js.blockStart = js.compilerPC = mips_->pc;
 	js.lastContinuedPC = 0;
 	js.initialBlockSize = 0;
 	js.nextExit = 0;
@@ -370,7 +340,6 @@ const u8 *Jit::DoJit(u32 em_address, JitBlock *b) {
 	js.curBlock = b;
 	js.compiling = true;
 	js.inDelaySlot = false;
-	js.blockWrotePrefixes = false;
 	js.afterOp = JitState::AFTER_NONE;
 	js.PrefixStart();
 
@@ -400,6 +369,11 @@ const u8 *Jit::DoJit(u32 em_address, JitBlock *b) {
 		MIPSCompileOp(inst, this);
 
 		if (js.afterOp & JitState::AFTER_CORE_STATE) {
+			// TODO: Save/restore?
+			FlushAll();
+
+			// If we're rewinding, CORE_NEXTFRAME should not cause a rewind.
+			// It doesn't really matter either way if we're not rewinding.
 			// CORE_RUNNING is <= CORE_NEXTFRAME.
 			if (RipAccessible((const void *)&coreState)) {
 				CMP(32, M(&coreState), Imm32(CORE_NEXTFRAME));  // rip accessible
@@ -407,17 +381,18 @@ const u8 *Jit::DoJit(u32 em_address, JitBlock *b) {
 				MOV(PTRBITS, R(RAX), ImmPtr((const void *)&coreState));
 				CMP(32, MatR(RAX), Imm32(CORE_NEXTFRAME));
 			}
-			FixupBranch skipCheck = J_CC(CC_LE, true);
-			// All cases of AFTER_CORE_STATE should update PC.  We don't update here.
-			RegCacheState state;
-			GetStateAndFlushAll(state);
+			FixupBranch skipCheck = J_CC(CC_LE);
+			if (js.afterOp & JitState::AFTER_REWIND_PC_BAD_STATE)
+				MOV(32, MIPSSTATE_VAR(pc), Imm32(GetCompilerPC()));
+			else
+				MOV(32, MIPSSTATE_VAR(pc), Imm32(GetCompilerPC() + 4));
 			WriteSyscallExit();
-
 			SetJumpTarget(skipCheck);
-			// If we didn't jump, we can keep our regs as they were.
-			RestoreState(state);
 
 			js.afterOp = JitState::AFTER_NONE;
+		}
+		if (js.afterOp & JitState::AFTER_MEMCHECK_CLEANUP) {
+			js.afterOp &= ~JitState::AFTER_MEMCHECK_CLEANUP;
 		}
 
 		js.compilerPC += 4;
@@ -583,13 +558,6 @@ bool Jit::ReplaceJalTo(u32 dest) {
 	js.compilerPC += 4;
 	// No writing exits, keep going!
 
-	if (CBreakPoints::HasMemChecks()) {
-		// We could modify coreState, so we need to write PC and check.
-		// Otherwise, PC may end up on the jal.  We add 4 to skip the delay slot.
-		MOV(32, MIPSSTATE_VAR(pc), Imm32(GetCompilerPC() + 4));
-		js.afterOp |= JitState::AFTER_CORE_STATE;
-	}
-
 	// Add a trigger so that if the inlined code changes, we invalidate this block.
 	blocks.ProxyBlock(js.blockStart, dest, funcSize / sizeof(u32), GetCodePtr());
 	return true;
@@ -605,7 +573,7 @@ void Jit::Comp_ReplacementFunc(MIPSOpcode op) {
 
 	const ReplacementTableEntry *entry = GetReplacementFunc(index);
 	if (!entry) {
-		ERROR_LOG_REPORT_ONCE(replFunc, HLE, "Invalid replacement op %08x at %08x", op.encoding, js.compilerPC);
+		ERROR_LOG(HLE, "Invalid replacement op %08x", op.encoding);
 		return;
 	}
 
@@ -658,18 +626,8 @@ void Jit::Comp_ReplacementFunc(MIPSOpcode op) {
 			ApplyRoundingMode();
 			MIPSCompileOp(Memory::Read_Instruction(GetCompilerPC(), true), this);
 		} else {
-			CMP(32, R(EAX), Imm32(0));
-			FixupBranch positive = J_CC(CC_GE);
-
-			MOV(32, R(ECX), MIPSSTATE_VAR(pc));
-			ADD(32, MIPSSTATE_VAR(downcount), R(EAX));
-			FixupBranch done = J();
-
-			SetJumpTarget(positive);
 			MOV(32, R(ECX), MIPSSTATE_VAR(r[MIPS_REG_RA]));
 			SUB(32, MIPSSTATE_VAR(downcount), R(EAX));
-
-			SetJumpTarget(done);
 			ApplyRoundingMode();
 			// Need to set flags again, ApplyRoundingMode destroyed them (and EAX.)
 			SUB(32, MIPSSTATE_VAR(downcount), Imm8(0));
@@ -706,10 +664,6 @@ void Jit::Comp_Generic(MIPSOpcode op) {
 		// If it does eat them, it'll happen in MIPSCompileOp().
 		if ((info & OUT_EAT_PREFIX) == 0)
 			js.PrefixUnknown();
-
-		// Even if DISABLE'd, we want to set this flag so we overwrite.
-		if ((info & OUT_VFPU_PREFIX) != 0)
-			js.blockWrotePrefixes = true;
 	}
 }
 
@@ -718,7 +672,7 @@ static void HitInvalidBranch(uint32_t dest) {
 }
 
 void Jit::WriteExit(u32 destination, int exit_num) {
-	_assert_msg_(exit_num < MAX_JIT_BLOCK_EXITS, "Expected a valid exit_num. dest=%08x", destination);
+	_dbg_assert_msg_(exit_num < MAX_JIT_BLOCK_EXITS, "Expected a valid exit_num");
 
 	if (!Memory::IsValidAddress(destination) || (destination & 3) != 0) {
 		ERROR_LOG_REPORT(JIT, "Trying to write block exit to illegal destination %08x: pc = %08x", destination, currentMIPS->pc);
@@ -726,8 +680,8 @@ void Jit::WriteExit(u32 destination, int exit_num) {
 		ABI_CallFunctionC(&HitInvalidBranch, destination);
 		js.afterOp |= JitState::AFTER_CORE_STATE;
 	}
-	// If we need to verify coreState, we may not jump yet.
-	if (js.afterOp & JitState::AFTER_CORE_STATE) {
+	// If we need to verify coreState and rewind, we may not jump yet.
+	if (js.afterOp & (JitState::AFTER_CORE_STATE | JitState::AFTER_REWIND_PC_BAD_STATE)) {
 		// CORE_RUNNING is <= CORE_NEXTFRAME.
 		if (RipAccessible((const void *)&coreState)) {
 			CMP(32, M(&coreState), Imm32(CORE_NEXTFRAME));  // rip accessible
@@ -736,7 +690,7 @@ void Jit::WriteExit(u32 destination, int exit_num) {
 			CMP(32, MatR(RAX), Imm32(CORE_NEXTFRAME));
 		}
 		FixupBranch skipCheck = J_CC(CC_LE);
-		// All cases of AFTER_CORE_STATE should update PC.  We don't update here.
+		MOV(32, MIPSSTATE_VAR(pc), Imm32(GetCompilerPC()));
 		WriteSyscallExit();
 		SetJumpTarget(skipCheck);
 	}
@@ -781,8 +735,8 @@ static void HitInvalidJumpReg(uint32_t source) {
 }
 
 void Jit::WriteExitDestInReg(X64Reg reg) {
-	// If we need to verify coreState, we may not jump yet.
-	if (js.afterOp & JitState::AFTER_CORE_STATE) {
+	// If we need to verify coreState and rewind, we may not jump yet.
+	if (js.afterOp & (JitState::AFTER_CORE_STATE | JitState::AFTER_REWIND_PC_BAD_STATE)) {
 		// CORE_RUNNING is <= CORE_NEXTFRAME.
 		if (RipAccessible((const void *)&coreState)) {
 			CMP(32, M(&coreState), Imm32(CORE_NEXTFRAME));  // rip accessible
@@ -792,7 +746,7 @@ void Jit::WriteExitDestInReg(X64Reg reg) {
 			CMP(32, MatR(temp), Imm32(CORE_NEXTFRAME));
 		}
 		FixupBranch skipCheck = J_CC(CC_LE);
-		// All cases of AFTER_CORE_STATE should update PC.  We don't update here.
+		MOV(32, MIPSSTATE_VAR(pc), Imm32(GetCompilerPC()));
 		WriteSyscallExit();
 		SetJumpTarget(skipCheck);
 	}
@@ -836,6 +790,11 @@ void Jit::WriteExitDestInReg(X64Reg reg) {
 
 void Jit::WriteSyscallExit() {
 	WriteDowncount();
+	if (js.afterOp & JitState::AFTER_MEMCHECK_CLEANUP) {
+		RestoreRoundingMode();
+		ABI_CallFunction(&JitMemCheckCleanup);
+		ApplyRoundingMode();
+	}
 	JMP(dispatcherCheckCoreState, true);
 }
 
@@ -865,95 +824,6 @@ bool Jit::CheckJitBreakpoint(u32 addr, int downcountOffset) {
 	return false;
 }
 
-void Jit::CheckMemoryBreakpoint(int instructionOffset, MIPSGPReg rs, int offset) {
-	if (!CBreakPoints::HasMemChecks())
-		return;
-
-	int totalInstructionOffset = instructionOffset + (js.inDelaySlot ? 1 : 0);
-	uint32_t checkedPC = GetCompilerPC() + totalInstructionOffset * 4;
-	int size = MIPSAnalyst::OpMemoryAccessSize(checkedPC);
-	bool isWrite = MIPSAnalyst::IsOpMemoryWrite(checkedPC);
-
-	// 0 because we normally execute before increasing.
-	int downcountOffset = js.inDelaySlot ? -2 : -1;
-	// TODO: In likely branches, downcount will be incorrect.  This might make resume fail.
-	if (js.downcountAmount + downcountOffset < 0) {
-		downcountOffset = 0;
-	}
-
-	if (gpr.IsImm(rs)) {
-		uint32_t iaddr = gpr.GetImm(rs) + offset;
-		MemCheck check;
-		if (CBreakPoints::GetMemCheckInRange(iaddr, size, &check)) {
-			if (!(check.cond & MEMCHECK_READ) && !isWrite)
-				return;
-			if (!(check.cond & MEMCHECK_WRITE) && isWrite)
-				return;
-
-			// We need to flush, or conditions and log expressions will see old register values.
-			FlushAll();
-
-			MOV(32, MIPSSTATE_VAR(pc), Imm32(GetCompilerPC()));
-			CallProtectedFunction(&JitMemCheck, iaddr, checkedPC);
-
-			CMP(32, R(RAX), Imm32(0));
-			FixupBranch skipCheck = J_CC(CC_E);
-			WriteDowncount(downcountOffset);
-			JMP(dispatcherCheckCoreState, true);
-
-			SetJumpTarget(skipCheck);
-		}
-	} else {
-		const auto memchecks = CBreakPoints::GetMemCheckRanges(isWrite);
-		bool possible = !memchecks.empty();
-		if (!possible)
-			return;
-
-		gpr.Lock(rs);
-		gpr.MapReg(rs, true, false);
-		LEA(32, RAX, MDisp(gpr.RX(rs), offset));
-		gpr.UnlockAll();
-
-		// We need to flush, or conditions and log expressions will see old register values.
-		FlushAll();
-
-		std::vector<FixupBranch> hitChecks;
-		hitChecks.reserve(memchecks.size());
-		for (auto it = memchecks.begin(), end = memchecks.end(); it != end; ++it) {
-			if (it->end != 0) {
-				CMP(32, R(RAX), Imm32(it->start - size));
-				FixupBranch skipNext = J_CC(CC_BE);
-
-				CMP(32, R(RAX), Imm32(it->end));
-				hitChecks.push_back(J_CC(CC_B, true));
-
-				SetJumpTarget(skipNext);
-			} else {
-				CMP(32, R(RAX), Imm32(it->start));
-				hitChecks.push_back(J_CC(CC_E, true));
-			}
-		}
-
-		FixupBranch noHits = J(true);
-
-		// Okay, now land any hit here.
-		for (auto &fixup : hitChecks)
-			SetJumpTarget(fixup);
-		hitChecks.clear();
-
-		MOV(32, MIPSSTATE_VAR(pc), Imm32(GetCompilerPC()));
-		CallProtectedFunction(&JitMemCheck, R(RAX), checkedPC);
-
-		CMP(32, R(RAX), Imm32(0));
-		FixupBranch skipCheck = J_CC(CC_E);
-		WriteDowncount(downcountOffset);
-		JMP(dispatcherCheckCoreState, true);
-
-		SetJumpTarget(skipCheck);
-		SetJumpTarget(noHits);
-	}
-}
-
 void Jit::CallProtectedFunction(const void *func, const OpArg &arg1) {
 	// We don't regcache RCX, so the below is safe (and also faster, maybe branch prediction?)
 	ABI_CallFunctionA(thunks.ProtectFunction(func, 1), arg1);
@@ -964,14 +834,18 @@ void Jit::CallProtectedFunction(const void *func, const OpArg &arg1, const OpArg
 	ABI_CallFunctionAA(thunks.ProtectFunction(func, 2), arg1, arg2);
 }
 
-void Jit::CallProtectedFunction(const void *func, const u32 arg1, const u32 arg2) {
-	// We don't regcache RCX/RDX, so the below is safe (and also faster, maybe branch prediction?)
-	ABI_CallFunctionCC(thunks.ProtectFunction(func, 2), arg1, arg2);
+void Jit::CallProtectedFunction(const void *func, const u32 arg1, const u32 arg2, const u32 arg3) {
+	// On x64, we need to save R8, which is caller saved.
+	thunks.Enter(this);
+	ABI_CallFunctionCCC(func, arg1, arg2, arg3);
+	thunks.Leave(this);
 }
 
-void Jit::CallProtectedFunction(const void *func, const OpArg &arg1, const u32 arg2) {
-	// We don't regcache RCX/RDX, so the below is safe (and also faster, maybe branch prediction?)
-	ABI_CallFunctionAC(thunks.ProtectFunction(func, 2), arg1, arg2);
+void Jit::CallProtectedFunction(const void *func, const OpArg &arg1, const u32 arg2, const u32 arg3) {
+	// On x64, we need to save R8, which is caller saved.
+	thunks.Enter(this);
+	ABI_CallFunctionACC(func, arg1, arg2, arg3);
+	thunks.Leave(this);
 }
 
 void Jit::Comp_DoNothing(MIPSOpcode op) { }

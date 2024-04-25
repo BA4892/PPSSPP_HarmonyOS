@@ -58,7 +58,7 @@ private:
 	void Prepare();
 	int SendHEAD(const Url &url, std::vector<std::string> &responseHeaders);
 
-	void Connect(double timeout);
+	void Connect();
 
 	void Disconnect() {
 		if (connected_) {
@@ -71,7 +71,7 @@ private:
 	s64 filepos_ = 0;
 	Url url_;
 	http::Client client_;
-	net::RequestProgress progress_;
+	http::RequestProgress progress_;
 	::Path filename_;
 	bool connected_ = false;
 	bool cancel_ = false;

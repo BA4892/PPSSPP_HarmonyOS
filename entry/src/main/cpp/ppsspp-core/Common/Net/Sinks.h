@@ -21,7 +21,7 @@ public:
 	bool Skip(size_t bytes);
 	void Discard();
 
-	bool Empty() const;
+	bool Empty();
 	bool TryFill();
 
 private:
@@ -54,8 +54,7 @@ public:
 	bool Flush(bool allowBlock = true);
 	void Discard();
 
-	bool Empty() const;
-	size_t BytesRemaining() const;
+	bool Empty();
 
 private:
 	void Drain();
@@ -73,4 +72,4 @@ private:
 	size_t valid_;
 };
 
-}  // namespace net
+};

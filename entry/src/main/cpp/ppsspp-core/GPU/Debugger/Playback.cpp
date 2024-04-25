@@ -308,7 +308,7 @@ private:
 	void Memcpy(u32 ptr, u32 sz);
 	void Texture(int level, u32 ptr, u32 sz);
 	void Framebuf(int level, u32 ptr, u32 sz);
-	void Display(u32 ptr, u32 sz, bool allowFlip);
+	void Display(u32 ptr, u32 sz);
 	void EdramTrans(u32 ptr, u32 sz);
 
 	u32 execMemcpyDest = 0;
@@ -369,7 +369,7 @@ bool DumpExecute::SubmitCmds(const void *p, u32 sz) {
 		gpu->EnableInterrupts(true);
 	}
 
-	u32 pendingSize = (u32)execListQueue.size() * sizeof(u32);
+	u32 pendingSize = (int)execListQueue.size() * sizeof(u32);
 	// Validate space for jump.
 	u32 allocSize = pendingSize + sz + 8;
 	if (execListPos + allocSize >= execListBuf + LIST_BUF_SIZE) {
@@ -616,7 +616,7 @@ void DumpExecute::Framebuf(int level, u32 ptr, u32 sz) {
 	}
 }
 
-void DumpExecute::Display(u32 ptr, u32 sz, bool allowFlip) {
+void DumpExecute::Display(u32 ptr, u32 sz) {
 	struct DisplayBufData {
 		PSPPointer<u8> topaddr;
 		int linesize, pixelFormat;
@@ -628,9 +628,7 @@ void DumpExecute::Display(u32 ptr, u32 sz, bool allowFlip) {
 	SyncStall();
 
 	__DisplaySetFramebuf(disp->topaddr.ptr, disp->linesize, disp->pixelFormat, 1);
-	if (allowFlip) {
-		__DisplaySetFramebuf(disp->topaddr.ptr, disp->linesize, disp->pixelFormat, 0);
-	}
+	__DisplaySetFramebuf(disp->topaddr.ptr, disp->linesize, disp->pixelFormat, 0);
 }
 
 void DumpExecute::EdramTrans(u32 ptr, u32 sz) {
@@ -659,8 +657,7 @@ bool DumpExecute::Run() {
 	if (gpu)
 		gpu->SetAddrTranslation(0x400);
 
-	for (size_t i = 0; i < commands_.size(); i++) {
-		const Command &cmd = commands_[i];
+	for (const Command &cmd : commands_) {
 		switch (cmd.type) {
 		case CommandType::INIT:
 			Init(cmd.ptr, cmd.sz);
@@ -729,7 +726,7 @@ bool DumpExecute::Run() {
 			break;
 
 		case CommandType::DISPLAY:
-			Display(cmd.ptr, cmd.sz, i == commands_.size() - 1);
+			Display(cmd.ptr, cmd.sz);
 			break;
 
 		default:

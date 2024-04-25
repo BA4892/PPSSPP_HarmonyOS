@@ -29,14 +29,11 @@
 #include "GPU/Common/ShaderCommon.h"
 #include "GPU/Common/DepalettizeShaderCommon.h"
 
-
 class ClutTexture {
 public:
-	enum { MAX_RAMPS = 3 };
 	Draw::Texture *texture;
 	int lastFrame;
-	int rampLengths[MAX_RAMPS];
-	int rampStarts[MAX_RAMPS];
+	int rampLength;
 };
 
 // For CLUT depal shaders, and other pre-bind texture shaders.
@@ -54,7 +51,7 @@ public:
 	void Clear();
 	void Decimate();
 	std::vector<std::string> DebugGetShaderIDs(DebugShaderType type);
-	std::string DebugGetShaderString(const std::string &id, DebugShaderType type, DebugShaderStringType stringType);
+	std::string DebugGetShaderString(std::string id, DebugShaderType type, DebugShaderStringType stringType);
 
 	void DeviceLost();
 	void DeviceRestore(Draw::DrawContext *draw);

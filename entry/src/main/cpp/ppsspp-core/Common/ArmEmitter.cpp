@@ -537,7 +537,7 @@ void ARMXEmitter::MOVI2R(ARMReg reg, u32 val, bool optimize)
 	}
 }
 
-static const char *const armRegStrings[] = {
+static const char *armRegStrings[] = {
 	"r0","r1","r2","r3",
 	"r4","r5","r6","r7",
 	"r8","r9","r10","r11",
@@ -610,14 +610,6 @@ void ARMXEmitter::ReserveCodeSpace(u32 bytes)
 const u8 *ARMXEmitter::AlignCode16()
 {
 	ReserveCodeSpace((-(intptr_t)code) & 15);
-	return code;
-}
-
-const u8 *ARMXEmitter::NopAlignCode16() {
-	int bytes = ((-(intptr_t)code) & 15);
-	for (int i = 0; i < bytes / 4; i++) {
-		Write32(0xE320F000); // one of many possible nops
-	}
 	return code;
 }
 

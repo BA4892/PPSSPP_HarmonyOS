@@ -86,10 +86,34 @@ protected:
 	}
 
 	// Percent encoding, aka application/x-www-form-urlencoded.
-	void AppendEscaped(const std::string &value);
+	void AppendEscaped(const std::string &value)
+	{
+		for (size_t lastEnd = 0; lastEnd < value.length(); )
+		{
+			size_t pos = value.find_first_not_of(unreservedChars, lastEnd);
+			if (pos == value.npos)
+			{
+				data += value.substr(lastEnd);
+				break;
+			}
+
+			if (pos != lastEnd)
+				data += value.substr(lastEnd, pos - lastEnd);
+			lastEnd = pos;
+
+			// Encode the reserved character.
+			char c = value[pos];
+			data += '%';
+			data += hexChars[(c >> 4) & 15];
+			data += hexChars[(c >> 0) & 15];
+			++lastEnd;
+		}
+	}
 
 	std::string data;
 	int paramCount;
+	static const char *unreservedChars;
+	static const char *hexChars;
 };
 
 
@@ -179,5 +203,5 @@ private:
 };
 
 
-std::string UriDecode(std::string_view sSrc);
-std::string UriEncode(std::string_view sSrc);
+std::string UriDecode(const std::string & sSrc);
+std::string UriEncode(const std::string & sSrc);

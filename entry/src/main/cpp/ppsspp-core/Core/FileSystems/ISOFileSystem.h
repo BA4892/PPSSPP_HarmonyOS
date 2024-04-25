@@ -25,7 +25,7 @@
 
 #include "BlockDevices.h"
 
-bool parseLBN(const std::string &filename, u32 *sectorStart, u32 *readSize);
+bool parseLBN(std::string filename, u32 *sectorStart, u32 *readSize);
 
 class ISOFileSystem : public IFileSystem {
 public:
@@ -59,9 +59,6 @@ public:
 private:
 	struct TreeEntry {
 		~TreeEntry();
-
-		// Recursive function that reconstructs the path by looking at the parent pointers.
-		std::string BuildPath();
 
 		std::string name;
 		u32 flags = 0;

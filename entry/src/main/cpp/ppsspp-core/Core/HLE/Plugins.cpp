@@ -16,15 +16,11 @@
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
 #include <set>
-#include <mutex>
 
 #include "Common/Data/Format/IniFile.h"
 #include "Common/File/FileUtil.h"
 #include "Common/File/DirListing.h"
 #include "Common/Serialize/SerializeFuncs.h"
-#include "Common/System/OSD.h"
-#include "Common/Data/Text/I18n.h"
-#include "Common/StringUtils.h"
 #include "Core/Config.h"
 #include "Core/MemMap.h"
 #include "Core/System.h"
@@ -33,10 +29,6 @@
 #include "Core/HLE/sceKernelModule.h"
 
 namespace HLEPlugins {
-
-std::mutex g_inputMutex;
-float PluginDataAxis[JOYSTICK_AXIS_MAX];
-std::map<int, uint8_t> PluginDataKeys;
 
 static bool anyEnabled = false;
 static std::vector<std::string> prxPlugins;
@@ -108,21 +100,15 @@ static std::vector<PluginInfo> FindPlugins(const std::string &gameID, const std:
 		std::set<std::string> matches;
 
 		std::string gameIni;
-
-		// TODO: Should just use getsection and fail the ini if not found, I guess.
-		Section *games = ini.GetOrCreateSection("games");
-
-		if (games->Get(gameID.c_str(), &gameIni, "")) {
+		if (ini.GetOrCreateSection("games")->Get("ALL", &gameIni, "")) {
 			if (!strcasecmp(gameIni.c_str(), "true")) {
 				matches.insert("plugin.ini");
-			} else if (!strcasecmp(gameIni.c_str(), "false")){
-				continue;
 			} else if (!gameIni.empty()) {
 				matches.insert(gameIni);
 			}
 		}
 
-		if (games->Get("ALL", &gameIni, "")) {
+		if (ini.GetOrCreateSection("games")->Get(gameID.c_str(), &gameIni, "")) {
 			if (!strcasecmp(gameIni.c_str(), "true")) {
 				matches.insert("plugin.ini");
 			} else if (!gameIni.empty()) {
@@ -180,31 +166,27 @@ void Init() {
 
 bool Load() {
 	bool started = false;
-
-	auto sy = GetI18NCategory(I18NCat::SYSTEM);
-
 	for (const std::string &filename : prxPlugins) {
 		std::string error_string = "";
 		SceUID module = KernelLoadModule(filename, &error_string);
-		if (!error_string.empty() || module < 0) {
-			ERROR_LOG(SYSTEM, "Unable to load plugin %s (module %d): '%s'", filename.c_str(), module, error_string.c_str());
+		if (!error_string.empty()) {
+			ERROR_LOG(SYSTEM, "Unable to load plugin %s: %s", filename.c_str(), error_string.c_str());
+			continue;
+		}
+		if (module < 0) {
+			ERROR_LOG(SYSTEM, "Unable to load plugin %s: %08x", filename.c_str(), module);
 			continue;
 		}
 
 		int ret = KernelStartModule(module, 0, 0, 0, nullptr, nullptr);
 		if (ret < 0) {
 			ERROR_LOG(SYSTEM, "Unable to start plugin %s: %08x", filename.c_str(), ret);
-		} else {
-			std::string shortName = Path(filename).GetFilename();
-			g_OSD.Show(OSDType::MESSAGE_SUCCESS, ApplySafeSubstitutions(sy->T("Loaded plugin: %1"), shortName));
-			started = true;
 		}
 
 		INFO_LOG(SYSTEM, "Loaded plugin: %s", filename.c_str());
+		started = true;
 	}
 
-	std::lock_guard<std::mutex> guard(g_inputMutex);
-	PluginDataKeys.clear();
 	return started;
 }
 
@@ -215,8 +197,6 @@ void Unload() {
 void Shutdown() {
 	prxPlugins.clear();
 	anyEnabled = false;
-	std::lock_guard<std::mutex> guard(g_inputMutex);
-	PluginDataKeys.clear();
 }
 
 void DoState(PointerWrap &p) {
@@ -232,16 +212,4 @@ bool HasEnabled() {
 	return anyEnabled;
 }
 
-void SetKey(int key, uint8_t value) {
-	if (anyEnabled) {
-		std::lock_guard<std::mutex> guard(g_inputMutex);
-		PluginDataKeys[key] = value;
-	}
-}
-
-uint8_t GetKey(int key) {
-	std::lock_guard<std::mutex> guard(g_inputMutex);
-	return PluginDataKeys[key];
-}
-
-}  // namespace
+};

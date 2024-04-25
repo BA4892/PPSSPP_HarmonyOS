@@ -57,12 +57,12 @@ public:
 		Reset();
 	}
 
-	void Mount(const std::string &prefix, std::shared_ptr<IFileSystem> system);
+	void Mount(std::string prefix, std::shared_ptr<IFileSystem> system);
 	// Fails if there's not already a file system at prefix.
-	bool Remount(const std::string &prefix, std::shared_ptr<IFileSystem> system);
+	bool Remount(std::string prefix, std::shared_ptr<IFileSystem> system);
 
 	void UnmountAll();
-	void Unmount(const std::string &prefix);
+	void Unmount(std::string prefix);
 
 	// The pointer returned from these are for temporary usage only. Do not store.
 	IFileSystem *GetSystem(const std::string &prefix);
@@ -129,7 +129,7 @@ public:
 	u64  FreeSpace(const std::string &path) override;
 
 	// Convenience helper - returns < 0 on failure.
-	int ReadEntireFile(const std::string &filename, std::vector<u8> &data, bool quiet = false);
+	int ReadEntireFile(const std::string &filename, std::vector<u8> &data);
 
 	void SetStartingDirectory(const std::string &dir) {
 		std::lock_guard<std::recursive_mutex> guard(lock);

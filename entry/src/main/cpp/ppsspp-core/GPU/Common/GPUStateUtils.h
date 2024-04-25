@@ -86,39 +86,25 @@ struct ViewportAndScissor {
 	float zOffset;
 	bool throughMode;
 };
-
 void ConvertViewportAndScissor(bool useBufferedRendering, float renderWidth, float renderHeight, int bufferWidth, int bufferHeight, ViewportAndScissor &out);
 void UpdateCachedViewportState(const ViewportAndScissor &vpAndScissor);
+float ToScaledDepthFromIntegerScale(float z);
 
-// NOTE: See the .cpp file for detailed comment about how the use flags are interpreted.
-class DepthScaleFactors {
-public:
-	// This should only be used from GetDepthScaleFactors.
-	DepthScaleFactors(double offset, double scale) : offset_(offset), scale_(scale) {}
+struct DepthScaleFactors {
+	float offset;
+	float scale;
 
-	// Decodes a value from a depth buffer to a value of range 0..65536
-	float DecodeToU16(float z) const {
-		return (float)((z - offset_) * scale_);
+	float Apply(float z) const {
+		return (z - offset) * scale;
 	}
 
-	// Encodes a value from the range 0..65536 to a normalized depth value (0-1), in the
-	// range that we write to the depth buffer.
-	float EncodeFromU16(float z_u16) const {
-		return (float)(((double)z_u16 / scale_) + offset_);
+	float ApplyInverse(float z) const {
+		return (z / scale) + offset;
 	}
-
-	float Offset() const { return (float)offset_; }
-
-	float ScaleU16() const { return (float)scale_; }
-	float Scale() const { return (float)(scale_ / 65535.0); }
-
-private:
-	// Doubles hardly cost anything these days, and precision matters here.
-	double offset_;
-	double scale_;
 };
+DepthScaleFactors GetDepthScaleFactors();
 
-DepthScaleFactors GetDepthScaleFactors(u32 useFlags);
+float DepthSliceFactor();
 
 // These are common to all modern APIs and can be easily converted with a lookup table.
 enum class BlendFactor : uint8_t {
@@ -249,6 +235,8 @@ struct GenericLogicState {
 			// Same logicOp is kept.
 		}
 	}
+
+	void Log();
 };
 
 struct ComputedPipelineState {

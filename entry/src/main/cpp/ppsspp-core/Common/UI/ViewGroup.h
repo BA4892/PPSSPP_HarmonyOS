@@ -9,16 +9,14 @@
 #include "Common/Input/GestureDetector.h"
 #include "Common/UI/View.h"
 
-class UIScreen;
-
 namespace UI {
 
 class AnchorTranslateTween;
-class ScrollView;
 
 struct NeighborResult {
-	NeighborResult() : view(nullptr), score(0) {}
+	NeighborResult() : view(0), score(0) {}
 	NeighborResult(View *v, float s) : view(v), score(s) {}
+
 	View *view;
 	float score;
 };
@@ -47,6 +45,7 @@ public:
 	// Takes ownership! DO NOT add a view to multiple parents!
 	template <class T>
 	T *Add(T *view) {
+		std::lock_guard<std::mutex> guard(modifyLock_);
 		views_.push_back(view);
 		return view;
 	}
@@ -77,6 +76,9 @@ public:
 	void SetExclusiveTouch(bool exclusive) { exclusiveTouch_ = exclusive; }
 	void SetClickableBackground(bool clickableBackground) { clickableBackground_ = clickableBackground; }
 
+	void Lock() { modifyLock_.lock(); }
+	void Unlock() { modifyLock_.unlock(); }
+
 	void SetClip(bool clip) { clip_ = clip; }
 	std::string DescribeLog() const override { return "ViewGroup: " + View::DescribeLog(); }
 	std::string DescribeText() const override;
@@ -85,6 +87,7 @@ protected:
 	std::string DescribeListUnordered(const char *heading) const;
 	std::string DescribeListOrdered(const char *heading) const;
 
+	std::mutex modifyLock_;  // Hold this when changing the subviews.
 	std::vector<View *> views_;
 	View *defaultFocusView_ = nullptr;
 	Drawable bg_;
@@ -257,6 +260,68 @@ public:
 	std::string DescribeText() const override;
 };
 
+// A scrollview usually contains just a single child - a linear layout or similar.
+class ScrollView : public ViewGroup {
+public:
+	ScrollView(Orientation orientation, LayoutParams *layoutParams = 0)
+		: ViewGroup(layoutParams), orientation_(orientation) {}
+	~ScrollView();
+
+	void Measure(const UIContext &dc, MeasureSpec horiz, MeasureSpec vert) override;
+	void Layout() override;
+
+	bool Key(const KeyInput &input) override;
+	bool Touch(const TouchInput &input) override;
+	void Draw(UIContext &dc) override;
+	std::string DescribeLog() const override { return "ScrollView: " + View::DescribeLog(); }
+
+	void ScrollTo(float newScrollPos);
+	void ScrollToBottom();
+	void ScrollRelative(float distance);
+	bool CanScroll() const;
+	void Update() override;
+
+	void RememberPosition(float *pos) {
+		rememberPos_ = pos;
+		ScrollTo(*pos);
+	}
+
+	// Get the last moved scroll view position
+	static void GetLastScrollPosition(float &x, float &y);
+
+	// Override so that we can scroll to the active one after moving the focus.
+	bool SubviewFocused(View *view) override;
+	void PersistData(PersistStatus status, std::string anonId, PersistMap &storage) override;
+	void SetVisibility(Visibility visibility) override;
+
+	// If the view is smaller than the scroll view, sets whether to align to the bottom/right instead of the left.
+	void SetAlignOpposite(bool alignOpposite) {
+		alignOpposite_ = alignOpposite;
+	}
+
+	NeighborResult FindScrollNeighbor(View *view, const Point &target, FocusDirection direction, NeighborResult best) override;
+
+private:
+	float ClampedScrollPos(float pos);
+
+	GestureDetector gesture_;
+	Orientation orientation_;
+	float scrollPos_ = 0.0f;
+	float scrollStart_ = 0.0f;
+	float scrollTarget_ = 0.0f;
+	int scrollTouchId_ = -1;
+	bool scrollToTarget_ = false;
+	float layoutScrollPos_ = 0.0f;
+	float inertia_ = 0.0f;
+	float pull_ = 0.0f;
+	float lastViewSize_ = 0.0f;
+	float *rememberPos_ = nullptr;
+	bool alignOpposite_ = false;
+
+	static float lastScrollPosX;
+	static float lastScrollPosY;
+};
+
 class ChoiceStrip : public LinearLayout {
 public:
 	ChoiceStrip(Orientation orientation, LayoutParams *layoutParams = 0);
@@ -272,6 +337,7 @@ public:
 	bool Key(const KeyInput &input) override;
 
 	void SetTopTabs(bool tabs) { topTabs_ = tabs; }
+	void Draw(UIContext &dc) override;
 
 	std::string DescribeLog() const override { return "ChoiceStrip: " + View::DescribeLog(); }
 	std::string DescribeText() const override;
@@ -286,6 +352,7 @@ private:
 	bool topTabs_ = false;
 };
 
+
 class TabHolder : public LinearLayout {
 public:
 	TabHolder(Orientation orientation, float stripSize, LayoutParams *layoutParams = 0);
@@ -299,8 +366,6 @@ public:
 		tabStrip_->EnableChoice(tab, enabled);
 	}
 
-	void AddBack(UIScreen *parent);
-
 	void SetCurrentTab(int tab, bool skipTween = false);
 
 	int GetCurrentTab() const { return currentTab_; }
@@ -312,7 +377,6 @@ private:
 	void AddTabContents(const std::string &title, View *tabContents);
 	EventReturn OnTabClick(EventParams &e);
 
-	LinearLayout *tabContainer_ = nullptr;
 	ChoiceStrip *tabStrip_ = nullptr;
 	ScrollView *tabScroll_ = nullptr;
 	AnchorLayout *contents_ = nullptr;
@@ -323,29 +387,68 @@ private:
 	std::vector<AnchorTranslateTween *> tabTweens_;
 };
 
-class CollapsibleHeader;
-
-class CollapsibleSection : public LinearLayout {
+// Yes, this feels a bit Java-ish...
+class ListAdaptor {
 public:
-	CollapsibleSection(const std::string &title, LayoutParams *layoutParams = nullptr);
+	virtual ~ListAdaptor() {}
+	virtual View *CreateItemView(int index) = 0;
+	virtual int GetNumItems() = 0;
+	virtual bool AddEventCallback(View *view, std::function<EventReturn(EventParams&)> callback) { return false; }
+	virtual std::string GetTitle(int index) const { return ""; }
+	virtual void SetSelected(int sel) { }
+	virtual int GetSelected() { return -1; }
+};
 
-	void Update() override;
-
-	void SetOpen(bool open) {
-		*open_ = open;
-		UpdateVisibility();
-	}
-	void SetOpenPtr(bool *open) {
-		header_->SetOpenPtr(open);
-		open_ = open;
-		UpdateVisibility();
-	}
+class ChoiceListAdaptor : public ListAdaptor {
+public:
+	ChoiceListAdaptor(const char *items[], int numItems) : items_(items), numItems_(numItems) {}
+	View *CreateItemView(int index) override;
+	int GetNumItems() override { return numItems_; }
+	bool AddEventCallback(View *view, std::function<EventReturn(EventParams&)> callback) override;
 
 private:
-	void UpdateVisibility();
-	bool localOpen_ = true;
-	bool *open_;
-	CollapsibleHeader *header_;
+	const char **items_;
+	int numItems_;
+};
+
+
+// The "selected" item is what was previously selected (optional). This items will be drawn differently.
+class StringVectorListAdaptor : public ListAdaptor {
+public:
+	StringVectorListAdaptor() : selected_(-1) {}
+	StringVectorListAdaptor(const std::vector<std::string> &items, int selected = -1) : items_(items), selected_(selected) {}
+	View *CreateItemView(int index) override;
+	int GetNumItems() override { return (int)items_.size(); }
+	bool AddEventCallback(View *view, std::function<EventReturn(EventParams&)> callback) override;
+	void SetSelected(int sel) override { selected_ = sel; }
+	std::string GetTitle(int index) const override { return items_[index]; }
+	int GetSelected() override { return selected_; }
+
+private:
+	std::vector<std::string> items_;
+	int selected_;
+};
+
+// A list view is a scroll view with autogenerated items.
+// In the future, it might be smart and load/unload items as they go, but currently not.
+class ListView : public ScrollView {
+public:
+	ListView(ListAdaptor *a, std::set<int> hidden = std::set<int>(), LayoutParams *layoutParams = 0);
+
+	int GetSelected() { return adaptor_->GetSelected(); }
+	void Measure(const UIContext &dc, MeasureSpec horiz, MeasureSpec vert) override;
+	virtual void SetMaxHeight(float mh) { maxHeight_ = mh; }
+	Event OnChoice;
+	std::string DescribeLog() const override { return "ListView: " + View::DescribeLog(); }
+	std::string DescribeText() const override;
+
+private:
+	void CreateAllItems();
+	EventReturn OnItemCallback(int num, EventParams &e);
+	ListAdaptor *adaptor_;
+	LinearLayout *linLayout_;
+	float maxHeight_;
+	std::set<int> hidden_;
 };
 
 }  // namespace UI
