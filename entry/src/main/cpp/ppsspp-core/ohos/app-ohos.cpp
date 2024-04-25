@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <cstdint>
 
+#include "app-ohos.h"
+#include "OHOSGraphicsContext.h"
 #include <sstream>
 #include <queue>
 #include <mutex>
@@ -47,6 +49,8 @@
 #include "Core/HLE/sceUsbCam.h"
 #include "Common/CPUDetect.h"
 #include "Common/Log.h"
+#include "ohos/OHOSOpenGLContext.h"
+#include "ohos/OHOSVulkanContext.h"
 
 bool useCPUThread = true;
 
@@ -119,25 +123,58 @@ static bool sustainedPerfSupported = false;
 static std::map<SystemPermission, PermissionStatus> permissions;
 
 
+
 #ifndef LOG_APP_NAME
 #define LOG_APP_NAME "PPSSPP"
 #endif
 
-#define MessageBox(a, b, c, d) __android_log_print(ANDROID_LOG_INFO, APP_NAME, "%s %s", (b), (c));
+#define MessageBox(a, b, c, d) OH_LOG_Print(LOG_APP_NAME, level, LOG_DOMAIN, "EglCore","%{public}s %s",(b), (c));
 
-#if PPSSPP_ARCH(ARMV7)
-// Old Android workaround
-extern "C" {
-int utimensat(int fd, const char *path, const struct timespec times[2]) {
-	return -1;
-}
-}
-#endif
+
+static OHOSGraphicsContext *graphicsContext;
+
+
 
 // Only used in OpenGL mode.
 static void EmuThreadFunc() {
 	SetCurrentThreadName("EmuThread");
-	INFO_LOG(SYSTEM, "Leaving emu thread");
+    INFO_LOG(SYSTEM, "Entering emu thread");
+    // Wait for render loop to get started.
+    INFO_LOG(SYSTEM, "Runloop: Waiting for displayInit...");
+    while (!graphicsContext || graphicsContext->GetState() == GraphicsContextState::PENDING) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    	// Check the state of the graphics context before we try to feed it into NativeInitGraphics.
+    if (graphicsContext->GetState() != GraphicsContextState::INITIALIZED) {
+        ERROR_LOG(G3D, "Failed to initialize the graphics context! %d", (int)graphicsContext->GetState());
+        emuThreadState = (int)EmuThreadState::QUIT_REQUESTED;
+        return;
+    }
+    
+    if (!NativeInitGraphics(graphicsContext)) {
+        _assert_msg_(false, "NativeInitGraphics failed, might as well bail");
+        emuThreadState = (int)EmuThreadState::QUIT_REQUESTED;
+        return;
+    }
+    INFO_LOG(SYSTEM, "Graphics initialized. Entering loop.");
+    
+    // There's no real requirement that NativeInit happen on this thread.
+    // We just call the update/render loop here.
+    emuThreadState = (int)EmuThreadState::RUNNING;
+    while (emuThreadState != (int)EmuThreadState::QUIT_REQUESTED) {
+        {
+            std::lock_guard<std::mutex> renderGuard(renderLock);
+            NativeFrame(graphicsContext);
+        }
+        std::lock_guard<std::mutex> guard(frameCommandLock);
+    }
+    
+    INFO_LOG(SYSTEM, "QUIT_REQUESTED found, left EmuThreadFunc loop. Setting state to STOPPED.");
+    emuThreadState = (int)EmuThreadState::STOPPED;
+    NativeShutdownGraphics();
+    // Also ask the main thread to stop, so it doesn't hang waiting for a new frame.
+    graphicsContext->StopThread();
+    INFO_LOG(SYSTEM, "Leaving emu thread");
 }
 
 static void EmuThreadStart() {
@@ -602,3 +639,121 @@ std::vector<std::string> System_GetCameraDeviceList() {
 	return deviceListVector;
 }
 
+
+
+napi_value Native_Init(napi_env env, napi_callback_info info)
+{
+    Path apkPath("/data/storage/el2/base/haps/entry/");
+    g_VFS.Register("", ZipFileReader::Create(apkPath, "assets/"));
+    
+    std::string user_data_path = "/data/storage/el2/base/haps/entry/files";
+    std::string externalStorageDir = "";
+    std::string cacheDir = "/data/storage/el2/base/haps/entry/cache";
+    std::string app_name;
+    std::string app_nice_name;
+    std::string version;
+    bool landscape;
+    NativeGetAppInfo(&app_name, &app_nice_name, &landscape, &version);
+    std::vector<const char *> args;
+    args.push_back(app_name.c_str());
+    NativeInit((int)args.size(), &args[0], user_data_path.c_str(), externalStorageDir.c_str(), cacheDir.c_str());
+    
+    retry:
+    	switch (g_Config.iGPUBackend) {
+    	case (int)GPUBackend::OPENGL:
+    		useCPUThread = true;
+    		INFO_LOG(SYSTEM, "NativeApp.init() -- creating OpenGL context (JavaGL)");
+    		graphicsContext = new OHOSOpenGLGraphicsContext();
+    		INFO_LOG(SYSTEM, "NativeApp.init() - launching emu thread");
+    		EmuThreadStart();
+    		break;
+    	case (int)GPUBackend::VULKAN:
+    	{
+    		INFO_LOG(SYSTEM, "NativeApp.init() -- creating Vulkan context");
+    		useCPUThread = false;
+    		// The Vulkan render manager manages its own thread.
+    		// We create and destroy the Vulkan graphics context in the app main thread though.
+    		OHOSVulkanContext *ctx = new OHOSVulkanContext();
+    		if (!ctx->InitAPI()) {
+    			INFO_LOG(SYSTEM, "Failed to initialize Vulkan, switching to OpenGL");
+    			g_Config.iGPUBackend = (int)GPUBackend::OPENGL;
+    			SetGPUBackend(GPUBackend::OPENGL);
+    			goto retry;
+    		} else {
+    			graphicsContext = ctx;
+    		}
+    		break;
+    	}
+    	default:
+    		ERROR_LOG(SYSTEM, "NativeApp.init(): iGPUBackend %d not supported. Switching to OpenGL.", (int)g_Config.iGPUBackend);
+    		g_Config.iGPUBackend = (int)GPUBackend::OPENGL;
+    		goto retry;
+    	}
+    
+    
+    return nullptr;
+
+}
+
+bool OpenGL_displayInit(void * window){
+    _assert_(useCPUThread);
+    INFO_LOG(G3D, "NativeApp.displayInit()");
+    bool firstStart = !renderer_inited;
+    // We should be running on the render thread here.
+    std::string errorMessage;
+    graphicsContext->initializeEgl(window);
+    
+    if (renderer_inited) {
+        // Would be really nice if we could get something on the GL thread immediately when shutting down,
+        // but the only mechanism for handling lost devices seems to be that onSurfaceCreated is called again,
+        // which ends up calling displayInit.
+
+        INFO_LOG(G3D, "NativeApp.displayInit() restoring");
+        EmuThreadStop("displayInit");
+        graphicsContext->BeginAndroidShutdown();
+        INFO_LOG(G3D, "BeginAndroidShutdown. Looping until emu thread done...");
+        // Skipping GL calls here because the old context is lost.
+        while (graphicsContext->ThreadFrame()) {
+            continue;
+        }
+        INFO_LOG(G3D, "Joining emu thread");
+        EmuThreadJoin();
+
+        graphicsContext->ThreadEnd();
+        graphicsContext->ShutdownFromRenderThread();
+
+        INFO_LOG(G3D, "Shut down both threads. Now let's bring it up again!");
+
+        if (!graphicsContext->InitFromRenderThread(window, 0, 0, 0, 0)) {
+            System_Toast("Graphics initialization failed. Quitting.");
+            return false;
+        }
+
+        graphicsContext->GetDrawContext()->SetErrorCallback([](const char *shortDesc, const char *details, void *userdata) {
+            g_OSD.Show(OSDType::MESSAGE_ERROR, details, 5.0);
+        }, nullptr);
+
+        EmuThreadStart();
+
+        graphicsContext->ThreadStart();
+
+        INFO_LOG(G3D, "Restored.");
+    } else {
+        INFO_LOG(G3D, "NativeApp.displayInit() first time");
+        if (!graphicsContext || !graphicsContext->InitFromRenderThread(window, 0, 0, 0, 0)) {
+            System_Toast("Graphics initialization failed. Quitting.");
+            return false;
+        }
+
+        graphicsContext->GetDrawContext()->SetErrorCallback([](const char *shortDesc, const char *details, void *userdata) {
+            g_OSD.Show(OSDType::MESSAGE_ERROR, details, 5.0);
+        }, nullptr);
+
+        graphicsContext->ThreadStart();
+        renderer_inited = true;
+    }
+    
+    System_PostUIMessage(UIMessage::RECREATE_VIEWS);
+    
+    return true;
+}

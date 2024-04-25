@@ -95,12 +95,13 @@ bool RunTests() {
 	coreParam.mountIso.clear();
 	coreParam.mountRoot = baseDirectory / "pspautotests";
 	coreParam.startBreak = false;
+	coreParam.printfEmuLog = false;
 	coreParam.headLess = true;
 	coreParam.renderWidth = 480;
 	coreParam.renderHeight = 272;
 	coreParam.pixelWidth = 480;
 	coreParam.pixelHeight = 272;
-	coreParam.collectDebugOutput = &output;
+	coreParam.collectEmuLog = &output;
 	coreParam.fastForward = true;
 	coreParam.updateRecent = false;
 
@@ -118,8 +119,8 @@ bool RunTests() {
 		output.clear();
 		if (!PSP_Init(coreParam, &error_string)) {
 			ERROR_LOG(SYSTEM, "Failed to init unittest %s : %s", testsToRun[i], error_string.c_str());
-			PSP_CoreParameter().pixelWidth = g_display.pixel_xres;
-			PSP_CoreParameter().pixelHeight = g_display.pixel_yres;
+			PSP_CoreParameter().pixelWidth = pixel_xres;
+			PSP_CoreParameter().pixelHeight = pixel_yres;
 			return false;
 		}
 
@@ -144,7 +145,7 @@ bool RunTests() {
 		PSP_EndHostFrame();
 
 		std::string expect_results;
-		if (!File::ReadTextFileToString(expectedFile, &expect_results)) {
+		if (!File::ReadFileToString(true, expectedFile, expect_results)) {
 			ERROR_LOG(SYSTEM, "Error opening expectedFile %s", expectedFile.c_str());
 			break;
 		}
@@ -175,8 +176,8 @@ bool RunTests() {
 		}
 		PSP_Shutdown();
 	}
-	PSP_CoreParameter().pixelWidth = g_display.pixel_xres;
-	PSP_CoreParameter().pixelHeight = g_display.pixel_yres;
+	PSP_CoreParameter().pixelWidth = pixel_xres;
+	PSP_CoreParameter().pixelHeight = pixel_yres;
 	PSP_CoreParameter().headLess = false;
 	PSP_CoreParameter().graphicsContext = tempCtx;
 

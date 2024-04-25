@@ -1,49 +1,14 @@
 #include "napi/native_api.h"
 #include <native_window/external_window.h>
 #include <ace/xcomponent/native_interface_xcomponent.h>
+#include <stdint.h>
+#include <string>
+#include <js_native_api.h>
+#include <js_native_api_types.h>
+#include <hilog/log.h>
 
+#include "app-ohos.h"
 
-#include "Common/Log.h"
-#include "Common/LogReporting.h"
-
-#include "Common/Net/Resolve.h"
-#include "Common/GPU/OpenGL/GLCommon.h"
-#include "Common/GPU/OpenGL/GLFeatures.h"
-
-#include "Common/System/Display.h"
-#include "Common/System/NativeApp.h"
-#include "Common/System/System.h"
-#include "Common/System/OSD.h"
-#include "Common/System/Request.h"
-#include "Common/Thread/ThreadUtil.h"
-#include "Common/File/Path.h"
-#include "Common/File/DirListing.h"
-#include "Common/File/VFS/VFS.h"
-#include "Common/File/VFS/DirectoryReader.h"
-#include "Common/File/VFS/ZipFileReader.h"
-#include "Common/File/AndroidStorage.h"
-#include "Common/Input/InputState.h"
-#include "Common/Input/KeyCodes.h"
-#include "Common/Profiler/Profiler.h"
-#include "Common/Math/math_util.h"
-#include "Common/Data/Text/Parsers.h"
-#include "Common/VR/PPSSPPVR.h"
-#include "Common/GPU/Vulkan/VulkanLoader.h"
-
-#include "Common/GraphicsContext.h"
-#include "Common/StringUtils.h"
-#include "Common/TimeUtil.h"
-#include "Core/Config.h"
-#include "Core/ConfigValues.h"
-#include "Core/Loaders.h"
-#include "Core/FileLoaders/LocalFileLoader.h"
-#include "Core/KeyMap.h"
-#include "Core/System.h"
-#include "Core/HLE/sceUsbCam.h"
-#include "Core/HLE/sceUsbGps.h"
-#include "Common/CPUDetect.h"
-#include "Common/Log.h"
-#include "UI/GameInfoCache.h"
 
 
 static napi_value Add(napi_env env, napi_callback_info info)
@@ -72,31 +37,72 @@ static napi_value Add(napi_env env, napi_callback_info info)
     return sum;
 
 }
-static napi_value Native_Init(napi_env env, napi_callback_info info)
+
+static OH_NativeXComponent_Callback m_callback;
+
+void OnSurfaceCreatedCB(OH_NativeXComponent *component, void *window)
 {
-    Path apkPath("/data/storage/el2/base/haps/entry/");
-    g_VFS.Register("", ZipFileReader::Create(apkPath, "assets/"));
-    
-    std::string user_data_path = "/data/storage/el2/base/haps/entry/files";
-    std::string externalStorageDir = "";
-    std::string cacheDir = "/data/storage/el2/base/haps/entry/cache";
-    std::string app_name;
-    std::string app_nice_name;
-    std::string version;
-    bool landscape;
-    NativeGetAppInfo(&app_name, &app_nice_name, &landscape, &version);
-    std::vector<const char *> args;
-    args.push_back(app_name.c_str());
-    NativeInit((int)args.size(), &args[0], user_data_path.c_str(), externalStorageDir.c_str(), cacheDir.c_str());
-    
-    return nullptr;
+    if ((nullptr == component) || (nullptr == window)) {
+        return;
+    }
+    char idStr[OH_XCOMPONENT_ID_LEN_MAX + 1] = { '\0' };
+    uint64_t idSize = OH_XCOMPONENT_ID_LEN_MAX + 1;
+    if (OH_NATIVEXCOMPONENT_RESULT_SUCCESS != OH_NativeXComponent_GetXComponentId(component, idStr, &idSize)) {
+        return;
+    }
+    std::string id(idStr);
+    uint64_t width;
+    uint64_t height;
+    int32_t xSize = OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
+    if ((OH_NATIVEXCOMPONENT_RESULT_SUCCESS == xSize) ) {
+        
+    }
+    OpenGL_displayInit(window);
+}
+
+void OnSurfaceChangedCB(OH_NativeXComponent *component, void *window)
+{
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, "Callback", "OnSurfaceChangedCB");
+    if ((nullptr == component) || (nullptr == window)) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, "Callback",
+            "OnSurfaceChangedCB: component or window is null");
+        return;
+    }
+
+    char idStr[OH_XCOMPONENT_ID_LEN_MAX + 1] = { '\0' };
+    uint64_t idSize = OH_XCOMPONENT_ID_LEN_MAX + 1;
+    if (OH_NATIVEXCOMPONENT_RESULT_SUCCESS != OH_NativeXComponent_GetXComponentId(component, idStr, &idSize)) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, "Callback",
+            "OnSurfaceChangedCB: Unable to get XComponent id");
+        return;
+    }
 
 }
 
+void OnSurfaceDestroyedCB(OH_NativeXComponent *component, void *window)
+{
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, "Callback", "OnSurfaceDestroyedCB");
+    if ((nullptr == component) || (nullptr == window)) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, "Callback",
+            "OnSurfaceDestroyedCB: component or window is null");
+        return;
+    }
+
+    char idStr[OH_XCOMPONENT_ID_LEN_MAX + 1] = { '\0' };
+    uint64_t idSize = OH_XCOMPONENT_ID_LEN_MAX + 1;
+    if (OH_NATIVEXCOMPONENT_RESULT_SUCCESS != OH_NativeXComponent_GetXComponentId(component, idStr, &idSize)) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, "Callback",
+            "OnSurfaceDestroyedCB: Unable to get XComponent id");
+        return;
+    }
+}
 
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports)
 {
+    m_callback.OnSurfaceCreated = OnSurfaceCreatedCB;
+    m_callback.OnSurfaceChanged = OnSurfaceChangedCB;
+    m_callback.OnSurfaceDestroyed = OnSurfaceDestroyedCB;
     napi_property_descriptor desc[] = {
         { "add", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "init", nullptr, Native_Init, nullptr, nullptr, nullptr, napi_default, nullptr },
@@ -116,7 +122,7 @@ static napi_value Init(napi_env env, napi_value exports)
         uint64_t idSize = OH_XCOMPONENT_ID_LEN_MAX + 1;
         OH_NativeXComponent_GetXComponentId(nativeXComponent, idStr, &idSize);
         if (nativeXComponent != nullptr) {
-            //OH_NativeXComponent_RegisterCallback(nativeXComponent, &PluginRender::m_callback);
+            OH_NativeXComponent_RegisterCallback(nativeXComponent, &m_callback);
             //OH_NativeXComponent_RegisterMouseEventCallback(nativeXComponent, &PluginRender::m_mouse_callback);
         }
     }

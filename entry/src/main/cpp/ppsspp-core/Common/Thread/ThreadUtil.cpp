@@ -133,8 +133,8 @@ void SetCurrentThreadName(const char *threadName) {
 		g_pSetThreadDescription(GetCurrentThread(), buffer);
 	} else {
 		// Use the old exception hack.
-		SetCurrentThreadNameThroughException(threadName);
-	}
+        SetCurrentThreadNameThroughException(threadName);
+    }
 #elif PPSSPP_PLATFORM(WINDOWS)
 	wchar_t buffer[256];
 	ConvertUTF8ToWString(buffer, ARRAY_SIZE(buffer), threadName);
@@ -142,7 +142,7 @@ void SetCurrentThreadName(const char *threadName) {
 #elif PPSSPP_PLATFORM(ANDROID) || PPSSPP_PLATFORM(LINUX)
 	pthread_setname_np(pthread_self(), threadName);
 #elif defined(__APPLE__)
-	pthread_setname_np(threadName);
+    pthread_setname_np(threadName);
 #elif defined(__DragonFly__) || defined(__FreeBSD__) || defined(__OpenBSD__)
 	pthread_set_name_np(pthread_self(), threadName);
 #elif defined(__NetBSD__)

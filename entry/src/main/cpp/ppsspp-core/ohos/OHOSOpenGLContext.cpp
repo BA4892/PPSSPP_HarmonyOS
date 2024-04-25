@@ -5,15 +5,23 @@
 #include "Core/Config.h"
 #include "Core/ConfigValues.h"
 #include "Core/System.h"
+const int EGL_RED_SIZE_DEFAULT = 8;
+const int EGL_GREEN_SIZE_DEFAULT = 8;
+const int EGL_BLUE_SIZE_DEFAULT = 8;
+const int EGL_ALPHA_SIZE_DEFAULT = 8;
 
 OHOSOpenGLGraphicsContext::OHOSOpenGLGraphicsContext() {
 	SetGPUBackend(GPUBackend::OPENGL);
 }
-bool OHOSOpenGLGraphicsContext::initializeEgl(){
+void OHOSOpenGLGraphicsContext::swapBufferFrame(){
     eglSwapBuffers(m_eglDisplay, m_eglSurface);
 }
 bool OHOSOpenGLGraphicsContext::initializeEgl(void *wnd){
     OHNativeWindow *window = static_cast<OHNativeWindow *>(wnd);
+    if (nullptr == window) {
+        INFO_LOG(G3D, "window is null");
+        return false;
+    }
     m_eglWindow = static_cast<EGLNativeWindowType>(window);
     if (nullptr == m_eglWindow) {
         INFO_LOG(G3D, "m_eglWindow is null");
@@ -44,11 +52,11 @@ bool OHOSOpenGLGraphicsContext::initializeEgl(void *wnd){
     const EGLint ctxAttr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
     m_eglContext = eglCreateContext(m_eglDisplay, eglConfig, EGL_NO_CONTEXT, ctxAttr);
     if (m_eglContext == EGL_NO_CONTEXT) {
-        INFO_LOG(LOG_ERROR, "eglCreateContext failed");
+        INFO_LOG(G3D, "eglCreateContext failed");
         return false;
     }
     if (EGL_TRUE != eglMakeCurrent(m_eglDisplay, m_eglSurface, m_eglSurface, m_eglContext)) {
-        INFO_LOG(LOG_ERROR, "eglMakeCurrent failed");
+        INFO_LOG(G3D, "eglMakeCurrent failed");
         return false;
     }
     return true;

@@ -6,8 +6,8 @@ class VulkanContext;
 
 class OHOSVulkanContext : public OHOSGraphicsContext {
 public:
-	AndroidVulkanContext();
-	~AndroidVulkanContext();
+	OHOSVulkanContext();
+	~OHOSVulkanContext();
 
 	bool InitAPI();
 

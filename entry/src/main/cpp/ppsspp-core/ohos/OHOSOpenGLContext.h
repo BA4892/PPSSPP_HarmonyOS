@@ -5,7 +5,6 @@
 #include "Common/GPU/thin3d_create.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
-#include <GLES3/gl3.h>
 
 class OHOSOpenGLGraphicsContext : public OHOSGraphicsContext {
 public:
@@ -16,7 +15,7 @@ public:
 	bool InitFromRenderThread(void *wnd, int desiredBackbufferSizeX, int desiredBackbufferSizeY, int backbufferFormat, int androidVersion) override;
 
 	void ShutdownFromRenderThread() override;
-    void initializeEgl(void *wnd);
+    bool initializeEgl(void *wnd) override;
 	void Shutdown() override {}
 	void Resize() override {}
 
@@ -49,7 +48,9 @@ public:
 private:
     EGLNativeWindowType m_eglWindow;
     EGLConfig m_eglConfig = EGL_NO_CONFIG_KHR;
+    EGLSurface m_eglSurface = EGL_NO_SURFACE;
     EGLContext m_eglContext = EGL_NO_CONTEXT;
+    EGLDisplay m_eglDisplay = EGL_NO_DISPLAY;
 	Draw::DrawContext *draw_ = nullptr;
 	GLRenderManager *renderManager_ = nullptr;
 };

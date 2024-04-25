@@ -1116,7 +1116,18 @@ if(ANDROID)
 	    android/jni/TestRunner.cpp
 	)
 endif()
-
+if(OHOS)
+	set(NativeAppSource ${NativeAppSource}
+		ohos/OHOSGraphicsContext.h
+		ohos/app-ohos.cpp
+		app-ohos.h
+		ohos/OHOSOpenGLContext.cpp
+		ohos/OHOSOpenGLContext.h
+		ohos/OHOSVulkanContext.cpp
+		ohos/OHOSVulkanContext.h
+	)
+endif()
+message(xxxxxx ${NativeAppSource})
 if(NOT LIBRETRO)
 	list(APPEND NativeAppSource
 		UI/AudioCommon.h
@@ -1197,18 +1208,15 @@ list(APPEND NativeAppSource
 	UI/RetroAchievementScreens.h
 )
 
-
 if(ANDROID)
 	if(ARM)
 		set(NativeAppSource ${NativeAppSource} android/jni/ArmEmitterTest.cpp)
 	elseif(ARM64)
 		set(NativeAppSource ${NativeAppSource} android/jni/Arm64EmitterTest.cpp)
 	endif()
-
-
 endif()
+
 if(OHOS)
-    list(APPEND nativeExtra app-ohos.cpp)
 	if (NOT LIBRETRO)
         set(nativeExtra ${nativeExtra} ${NativeAppSource})
     endif()
