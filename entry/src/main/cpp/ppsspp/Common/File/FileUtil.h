@@ -22,7 +22,7 @@
 #include <string>
 #include <time.h>
 #include <cstdint>
-
+#include "Common/File/DirListing.h"
 #include "Common/File/Path.h"
 
 // Some functions here support Android content URIs. These are marked as such.

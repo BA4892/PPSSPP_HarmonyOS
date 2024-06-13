@@ -23,23 +23,23 @@
 #endif
 
 #include "ppsspp_config.h"
-#if PPSSPP_PLATFORM(UWP)
+#if PPSSPP_PLATFORM(ANDROID)
 #include "android/jni/app-android.h"
-#include "android/jni/AndroidContentURI.h"
 #endif
-
 #ifdef __MINGW32__
 #include <unistd.h>
 #ifndef _POSIX_THREAD_SAFE_FUNCTIONS
 #define _POSIX_THREAD_SAFE_FUNCTIONS 200112L
 #endif
 #endif
+
 #include <cstring>
 #include <ctime>
 #include <memory>
 
 #include "Common/Log.h"
 #include "Common/LogReporting.h"
+#include "Common/File/AndroidContentURI.h"
 #include "Common/File/FileUtil.h"
 #include "Common/StringUtils.h"
 #include "Common/SysError.h"
@@ -54,6 +54,7 @@
 #include <direct.h>		// getcwd
 #if PPSSPP_PLATFORM(UWP)
 #include <fileapifromapp.h>
+#include "UWP/UWPHelpers/StorageManager.h"
 #endif
 #else
 #include <sys/param.h>
@@ -61,6 +62,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <stdlib.h>
+#include <unistd.h>
 #endif
 
 #if defined(__DragonFly__) || defined(__FreeBSD__) || defined(__FreeBSD_kernel__) || defined(__NetBSD__)
@@ -142,19 +144,28 @@ FILE *OpenCFile(const Path &path, const char *mode) {
 			} else {
 				INFO_LOG(COMMON, "OpenCFile(%s): Opening existing content file for write (truncating). Requested mode: '%s'", path.c_str(), mode);
 			}
-			#if PPSSPP_PLATFORM(ANDROID)
+		
+
 			// TODO: Support append modes and stuff... For now let's go with the most common one.
-			int descriptor = Android_OpenContentUriFd(path.ToString(), Android_OpenContentUriMode::READ_WRITE_TRUNCATE);
-			#else
-			int descriptor = -1;
-			#endif
-			if (descriptor < 0) {
+            #if PPSSPP_PLATFORM(ANDROID)
+            Android_OpenContentUriMode openMode = Android_OpenContentUriMode::READ_WRITE_TRUNCATE;
+			const char *fmode = "wb";
+			if (!strcmp(mode, "at") || !strcmp(mode, "a")) {
+				openMode = Android_OpenContentUriMode::READ_WRITE;
+				fmode = "ab";
+			}
+			int descriptor = Android_OpenContentUriFd(path.ToString(), openMode);
+            #else
+            int descriptor = -1;
+            const char *fmode = "wb";
+            #endif
+            if (descriptor < 0) {
 				INFO_LOG(COMMON, "Opening '%s' for write failed", path.ToString().c_str());
 				return nullptr;
 			}
-			FILE *f = fdopen(descriptor, "wb");
+			FILE *f = fdopen(descriptor, fmode);
 			if (f && (!strcmp(mode, "at") || !strcmp(mode, "a"))) {
-				// Append mode.
+				// Append mode - not sure we got a "true" append mode, so seek to the end.
 				fseek(f, 0, SEEK_END);
 			}
 			return f;
@@ -169,7 +180,18 @@ FILE *OpenCFile(const Path &path, const char *mode) {
 	}
 
 #if defined(_WIN32) && defined(UNICODE)
+#if PPSSPP_PLATFORM(UWP) && !defined(__LIBRETRO__)
+	// We shouldn't use _wfopen here, 
+	// this function is not allowed to read outside Local and Installation folders
+	// FileSystem (broadFileSystemAccess) doesn't apply on _wfopen
+	// if we have custom memory stick location _wfopen will return null
+	// 'GetFileStreamFromApp' will convert 'mode' to [access, share, creationDisposition]
+	// then it will call 'CreateFile2FromAppW' -> convert HANDLE to FILE*
+	FILE* file = GetFileStreamFromApp(path.ToString(), mode);
+	return file;
+#else
 	return _wfopen(path.ToWString().c_str(), ConvertUTF8ToWString(mode).c_str());
+#endif
 #else
 	return fopen(path.c_str(), mode);
 #endif
@@ -224,6 +246,7 @@ int OpenFD(const Path &path, OpenFlag flags) {
 		}
 	}
 	#if PPSSPP_PLATFORM(ANDROID)
+
 	Android_OpenContentUriMode mode;
 	if (flags == OPEN_READ) {
 		mode = Android_OpenContentUriMode::READ;
@@ -239,7 +262,7 @@ int OpenFD(const Path &path, OpenFlag flags) {
 		ERROR_LOG_REPORT_ONCE(openFlagNotSupported, COMMON, "OpenFlag %s not yet supported", OpenFlagToString(flags).c_str());
 		return -1;
 	}
-	
+
 	INFO_LOG(COMMON, "Android_OpenContentUriFd: %s (%s)", path.c_str(), OpenFlagToString(flags).c_str());
 	int descriptor = Android_OpenContentUriFd(path.ToString(), mode);
 	#else
@@ -248,6 +271,7 @@ int OpenFD(const Path &path, OpenFlag flags) {
 	if (descriptor < 0) {
 		ERROR_LOG(COMMON, "Android_OpenContentUriFd failed: '%s'", path.c_str());
 	}
+
 	if (flags & OPEN_APPEND) {
 		// Simply seek to the end of the file to simulate append mode.
 		lseek(descriptor, 0, SEEK_END);
@@ -265,26 +289,26 @@ static bool ResolvePathVista(const std::wstring &path, wchar_t *buf, DWORD bufSi
 	getFinalPathNameByHandleW = &GetFinalPathNameByHandleW;
 #else
 	if (!getFinalPathNameByHandleW) {
-		HMODULE kernel32 = GetModuleHandle("kernel32.dll");
+		HMODULE kernel32 = GetModuleHandle(L"kernel32.dll");
 		if (kernel32)
 			getFinalPathNameByHandleW = (getFinalPathNameByHandleW_f)GetProcAddress(kernel32, "GetFinalPathNameByHandleW");
 	}
 #endif
 
-	// if (getFinalPathNameByHandleW) {
-// #if PPSSPP_PLATFORM(UWP)
-// 		HANDLE hFile = CreateFile2FromAppW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
-// #else
-// 		 HANDLE hFile = CreateFile(path.c_str(), "", "", "", OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-// #endif
-// 		if (hFile == INVALID_HANDLE_VALUE)
-// 			return false;
+	if (getFinalPathNameByHandleW) {
+#if PPSSPP_PLATFORM(UWP)
+		HANDLE hFile = CreateFile2FromAppW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+#else
+		HANDLE hFile = CreateFile(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+#endif
+		if (hFile == INVALID_HANDLE_VALUE)
+			return false;
 
-// 		DWORD result = getFinalPathNameByHandleW(hFile, buf, bufSize - 1, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-// 		CloseHandle(hFile);
+		DWORD result = getFinalPathNameByHandleW(hFile, buf, bufSize - 1, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+		CloseHandle(hFile);
 
-// 		return result < bufSize && result != 0;
-// 	}
+		return result < bufSize && result != 0;
+	}
 
 	return false;
 }
@@ -295,6 +319,7 @@ std::string ResolvePath(const std::string &path) {
 		return path;
 	}
 	#if PPSSPP_PLATFORM(ANDROID)
+
 	if (Android_IsContentUri(path)) {
 		// Nothing to do?
 		return path;
@@ -337,6 +362,9 @@ std::string ResolvePath(const std::string &path) {
 	delete [] buf;
 	return output;
 
+#elif PPSSPP_PLATFORM(IOS)
+	// Resolving has wacky effects on documents paths.
+	return path;
 #else
 	std::unique_ptr<char[]> buf(new char[PATH_MAX + 32768]);
 	if (realpath(path.c_str(), buf.get()) == nullptr)
@@ -346,25 +374,23 @@ std::string ResolvePath(const std::string &path) {
 }
 
 static int64_t RecursiveSize(const Path &path) {
-
 	// TODO: Some file systems can optimize this.
-	// std::vector<FileInfo> fileInfo;
-	// if (!GetFilesInDir(path, &fileInfo, nullptr, GETFILES_GETHIDDEN)) {
-	// 	return -1;
-	// }
+	std::vector<FileInfo> fileInfo;
+	if (!GetFilesInDir(path, &fileInfo, nullptr, GETFILES_GETHIDDEN)) {
+		return -1;
+	}
 	int64_t sizeSum = 0;
-	// for (const auto &file : fileInfo) {
-	// 	if (file.isDirectory) {
-	// 		sizeSum += RecursiveSize(file.fullName);
-	// 	} else {
-	// 		sizeSum += file.size;
-	// 	}
-	// }
+	for (const auto &file : fileInfo) {
+		if (file.isDirectory) {
+			sizeSum += RecursiveSize(file.fullName);
+		} else {
+			sizeSum += file.size;
+		}
+	}
 	return sizeSum;
 }
 
 uint64_t ComputeRecursiveDirectorySize(const Path &path) {
-	
 	if (path.Type() == PathType::CONTENT_URI) {
 		#if PPSSPP_PLATFORM(ANDROID)
 		return Android_ComputeRecursiveDirectorySize(path.ToString());
@@ -392,7 +418,7 @@ bool Exists(const Path &path) {
 	}
 
 #if defined(_WIN32)
-#include <windows.h>
+
 	// Make sure Windows will no longer handle critical errors, which means no annoying "No disk" dialog
 #if !PPSSPP_PLATFORM(UWP)
 	int OldMode = SetErrorMode(SEM_FAILCRITICALERRORS);
@@ -403,16 +429,16 @@ bool Exists(const Path &path) {
 		return false;
 	}
 #else
-	// if (!GetFileAttributesEx(path.ToWString().c_str(), GetFileExInfoStandard, &data) || data.dwFileAttributes == INVALID_FILE_ATTRIBUTES) {
-	// 	return false;
-	// }
+	if (!GetFileAttributesEx(path.ToWString().c_str(), GetFileExInfoStandard, &data) || data.dwFileAttributes == INVALID_FILE_ATTRIBUTES) {
+		return false;
+	}
 #endif
 #if !PPSSPP_PLATFORM(UWP)
 	SetErrorMode(OldMode);
 #endif
 	return true;
-#else
-	struct stat file_info;
+#else  // !WIN32
+	struct stat file_info{};
 	return stat(path.c_str(), &file_info) == 0;
 #endif
 }
@@ -424,33 +450,31 @@ bool IsDirectory(const Path &filename) {
 		break; // OK
 	case PathType::CONTENT_URI:
 	{
-		#if PPSSPP_PLATFORM(ANDROID)
-		FileInfo info;
+        FileInfo info;
+        #if PPSSPP_PLATFORM(ANDROID)
 		if (!Android_GetFileInfo(filename.ToString(), &info)) {
 			return false;
 		}
-		return info.exists && info.isDirectory;
-		#else
-			return false;
 		#endif
-	}
+        return info.exists && info.isDirectory;
+    }
 	default:
 		return false;
 	}
 
 #if defined(_WIN32)
 	WIN32_FILE_ATTRIBUTE_DATA data{};
-// #if PPSSPP_PLATFORM(UWP)
-// 	if (!GetFileAttributesExFromAppW(filename.ToWString().c_str(), GetFileExInfoStandard, &data) || data.dwFileAttributes == INVALID_FILE_ATTRIBUTES) {
-// #else
-// 	if (!GetFileAttributesEx(filename.ToWString().c_str(), GetFileExInfoStandard, &data) || data.dwFileAttributes == INVALID_FILE_ATTRIBUTES) {
-// #endif
-// 		auto err = GetLastError();
-// 		if (err != ERROR_FILE_NOT_FOUND) {
-// 			WARN_LOG(COMMON, "GetFileAttributes failed on %s: %08x %s", filename.ToVisualString().c_str(), (uint32_t)err, GetStringErrorMsg(err).c_str());
-// 		}
-// 		return false;
-// 	}
+#if PPSSPP_PLATFORM(UWP)
+	if (!GetFileAttributesExFromAppW(filename.ToWString().c_str(), GetFileExInfoStandard, &data) || data.dwFileAttributes == INVALID_FILE_ATTRIBUTES) {
+#else
+	if (!GetFileAttributesEx(filename.ToWString().c_str(), GetFileExInfoStandard, &data) || data.dwFileAttributes == INVALID_FILE_ATTRIBUTES) {
+#endif
+		auto err = GetLastError();
+		if (err != ERROR_FILE_NOT_FOUND) {
+			WARN_LOG(COMMON, "GetFileAttributes failed on %s: %08x %s", filename.ToVisualString().c_str(), (uint32_t)err, GetStringErrorMsg(err).c_str());
+		}
+		return false;
+	}
 	DWORD result = data.dwFileAttributes;
 	return (result & FILE_ATTRIBUTE_DIRECTORY) == FILE_ATTRIBUTE_DIRECTORY;
 #else
@@ -503,10 +527,10 @@ bool Delete(const Path &filename) {
 		return false;
 	}
 #else
-	// if (!DeleteFile(filename.ToWString().c_str())) {
-	// 	WARN_LOG(COMMON, "Delete: DeleteFile failed on %s: %s", filename.c_str(), GetLastErrorMsg().c_str());
-	// 	return false;
-	// }
+	if (!DeleteFile(filename.ToWString().c_str())) {
+		WARN_LOG(COMMON, "Delete: DeleteFile failed on %s: %s", filename.c_str(), GetLastErrorMsg().c_str());
+		return false;
+	}
 #endif
 #else
 	if (unlink(filename.c_str()) == -1) {
@@ -558,8 +582,8 @@ bool CreateDir(const Path &path) {
 	if (CreateDirectoryFromAppW(path.ToWString().c_str(), NULL))
 		return true;
 #else
-	// if (::CreateDirectory(path.ToWString().c_str(), NULL))
-	// 	return true;
+	if (::CreateDirectory(path.ToWString().c_str(), NULL))
+		return true;
 #endif
 	
 	DWORD error = GetLastError();
@@ -610,7 +634,7 @@ bool CreateFullPath(const Path &path) {
 		return false;
 	}
 
-	std::vector<std::string> parts;
+	std::vector<std::string_view> parts;
 	SplitString(diff, '/', parts);
 
 	// Probably not necessary sanity check, ported from the old code.
@@ -620,7 +644,7 @@ bool CreateFullPath(const Path &path) {
 	}
 
 	Path curPath = root;
-	for (auto &part : parts) {
+	for (auto part : parts) {
 		curPath /= part;
 		if (!File::Exists(curPath)) {
 			File::CreateDir(curPath);
@@ -628,45 +652,6 @@ bool CreateFullPath(const Path &path) {
 	}
 
 	return true;
-}
-
-// Deletes an empty directory, returns true on success
-bool DeleteDir(const Path &path) {
-	switch (path.Type()) {
-	case PathType::NATIVE:
-		break; // OK
-	case PathType::CONTENT_URI:
-		#if PPSSPP_PLATFORM(ANDROID)
-		return Android_RemoveFile(path.ToString()) == StorageError::SUCCESS;
-		#else
-		return false;
-		#endif
-	default:
-		return false;
-	}
-	INFO_LOG(COMMON, "DeleteDir: directory %s", path.c_str());
-
-	// check if a directory
-	if (!File::IsDirectory(path)) {
-		ERROR_LOG(COMMON, "DeleteDir: Not a directory %s", path.c_str());
-		return false;
-	}
-
-#ifdef _WIN32
-#if PPSSPP_PLATFORM(UWP)
-	if (RemoveDirectoryFromAppW(path.ToWString().c_str()))
-		return true;
-#else
-	// if (::RemoveDirectory(path.ToWString().c_str()))
-	// 	return true;
-#endif
-#else
-	if (rmdir(path.c_str()) == 0)
-		return true;
-#endif
-	ERROR_LOG(COMMON, "DeleteDir: %s: %s", path.c_str(), GetLastErrorMsg().c_str());
-
-	return false;
 }
 
 // renames file srcFilename to destFilename, returns true on success 
@@ -684,7 +669,7 @@ bool Rename(const Path &srcFilename, const Path &destFilename) {
 		break;
 	case PathType::CONTENT_URI:
 		// Content URI: Can only rename if in the same folder.
-		// TODO: Fallback to move + rename? Or do we even care about that use case?
+		// TODO: Fallback to move + rename? Or do we even care about that use case? We have MoveIfFast for such tricks.
 		if (srcFilename.GetDirectory() != destFilename.GetDirectory()) {
 			INFO_LOG(COMMON, "Content URI rename: Directories not matching, failing. %s --> %s", srcFilename.c_str(), destFilename.c_str());
 			return false;
@@ -702,10 +687,15 @@ bool Rename(const Path &srcFilename, const Path &destFilename) {
 	INFO_LOG(COMMON, "Rename: %s --> %s", srcFilename.c_str(), destFilename.c_str());
 
 #if defined(_WIN32) && defined(UNICODE)
+#if PPSSPP_PLATFORM(UWP)
+	if (MoveFileFromAppW(srcFilename.ToWString().c_str(), destFilename.ToWString().c_str()))
+		return true;
+#else
 	std::wstring srcw = srcFilename.ToWString();
 	std::wstring destw = destFilename.ToWString();
 	if (_wrename(srcw.c_str(), destw.c_str()) == 0)
 		return true;
+#endif
 #else
 	if (rename(srcFilename.c_str(), destFilename.c_str()) == 0)
 		return true;
@@ -722,16 +712,16 @@ bool Copy(const Path &srcFilename, const Path &destFilename) {
 	case PathType::NATIVE:
 		break; // OK
 	case PathType::CONTENT_URI:
-		#if PPSSPP_PLATFORM(ANDROID)
 		if (destFilename.Type() == PathType::CONTENT_URI && destFilename.CanNavigateUp()) {
 			Path destParent = destFilename.NavigateUp();
-			// Use native file copy.
+            #if PPSSPP_PLATFORM(ANDROID)
+            // Use native file copy.
 			if (Android_CopyFile(srcFilename.ToString(), destParent.ToString()) == StorageError::SUCCESS) {
 				return true;
 			}
+            #endif
 			// Else fall through, and try using file I/O.
 		}
-		#endif
 		break;
 	default:
 		return false;
@@ -743,8 +733,8 @@ bool Copy(const Path &srcFilename, const Path &destFilename) {
 	if (CopyFileFromAppW(srcFilename.ToWString().c_str(), destFilename.ToWString().c_str(), FALSE))
 		return true;
 #else
-	// if (CopyFile(srcFilename.ToWString().c_str(), destFilename.ToWString().c_str(), FALSE))
-	// 	return true;
+	if (CopyFile(srcFilename.ToWString().c_str(), destFilename.ToWString().c_str(), FALSE))
+		return true;
 #endif
 	ERROR_LOG(COMMON, "Copy: failed %s --> %s: %s", 
 			srcFilename.c_str(), destFilename.c_str(), GetLastErrorMsg().c_str());
@@ -808,24 +798,12 @@ bool Copy(const Path &srcFilename, const Path &destFilename) {
 
 // Will overwrite the target.
 bool Move(const Path &srcFilename, const Path &destFilename) {
-	// Try a shortcut in Android Storage scenarios.
-	if (srcFilename.Type() == PathType::CONTENT_URI && destFilename.Type() == PathType::CONTENT_URI && srcFilename.CanNavigateUp() && destFilename.CanNavigateUp()) {
-		// We do not handle simultaneous renames here.
-		if (srcFilename.GetFilename() == destFilename.GetFilename()) {
-			Path srcParent = srcFilename.NavigateUp();
-			Path dstParent = destFilename.NavigateUp();
-			#if PPSSPP_PLATFORM(ANDROID)
-			if (Android_MoveFile(srcFilename.ToString(), srcParent.ToString(), dstParent.ToString()) == StorageError::SUCCESS) {
-				return true;
-			}
-			#endif
-			// If failed, fall through and try other ways.
-		}
-	}
-
-	if (Rename(srcFilename, destFilename)) {
+	bool fast = MoveIfFast(srcFilename, destFilename);
+	if (fast) {
 		return true;
-	} else if (Copy(srcFilename, destFilename)) {
+	}
+	// OK, that failed, so fall back on a copy.
+	if (Copy(srcFilename, destFilename)) {
 		return Delete(srcFilename);
 	} else {
 		return false;
@@ -833,7 +811,13 @@ bool Move(const Path &srcFilename, const Path &destFilename) {
 }
 
 bool MoveIfFast(const Path &srcFilename, const Path &destFilename) {
-	if (srcFilename.Type() == PathType::CONTENT_URI && destFilename.Type() == PathType::CONTENT_URI && srcFilename.CanNavigateUp() && destFilename.CanNavigateUp()) {
+	if (srcFilename.Type() != destFilename.Type()) {
+		// No way it's gonna work.
+		return false;
+	}
+
+	// Only need to check one type here, due to the above check.
+	if (srcFilename.Type() == PathType::CONTENT_URI && srcFilename.CanNavigateUp() && destFilename.CanNavigateUp()) {
 		if (srcFilename.GetFilename() == destFilename.GetFilename()) {
 			Path srcParent = srcFilename.NavigateUp();
 			Path dstParent = destFilename.NavigateUp();
@@ -847,11 +831,7 @@ bool MoveIfFast(const Path &srcFilename, const Path &destFilename) {
 		}
 	}
 
-	if (srcFilename.Type() != destFilename.Type()) {
-		// No way it's gonna work.
-		return false;
-	}
-
+	// Try a traditional rename operation.
 	return Rename(srcFilename, destFilename);
 }
 
@@ -964,27 +944,69 @@ bool CreateEmptyFile(const Path &filename) {
 	return true;
 }
 
-// Deletes the given directory and anything under it. Returns true on success.
-bool DeleteDirRecursively(const Path &directory) {
-	switch (directory.Type()) {
-	case PathType::CONTENT_URI:
+// Deletes an empty directory, returns true on success
+// WARNING: On Android with content URIs, it will delete recursively!
+bool DeleteDir(const Path &path) {
+	switch (path.Type()) {
 	case PathType::NATIVE:
-		break;  // OK
+		break; // OK
+	case PathType::CONTENT_URI:
+        #if PPSSPP_PLATFORM(ANDROID)
+        return Android_RemoveFile(path.ToString()) == StorageError::SUCCESS;
+        #endif
+	default:
+		return false;
+	}
+	INFO_LOG(COMMON, "DeleteDir: directory %s", path.c_str());
+
+	// check if a directory
+	if (!File::IsDirectory(path)) {
+		ERROR_LOG(COMMON, "DeleteDir: Not a directory %s", path.c_str());
+		return false;
+	}
+
+#ifdef _WIN32
+#if PPSSPP_PLATFORM(UWP)
+	if (RemoveDirectoryFromAppW(path.ToWString().c_str()))
+		return true;
+#else
+	if (::RemoveDirectory(path.ToWString().c_str()))
+		return true;
+#endif
+#else
+	if (rmdir(path.c_str()) == 0)
+		return true;
+#endif
+	ERROR_LOG(COMMON, "DeleteDir: %s: %s", path.c_str(), GetLastErrorMsg().c_str());
+
+	return false;
+}
+
+// Deletes the given directory and anything under it. Returns true on success.
+bool DeleteDirRecursively(const Path &path) {
+	switch (path.Type()) {
+	case PathType::NATIVE:
+		break;
+	case PathType::CONTENT_URI:
+        #if PPSSPP_PLATFORM(ANDROID)
+        // We make use of the dangerous auto-recursive property of Android_RemoveFile.
+		return Android_RemoveFile(path.ToString()) == StorageError::SUCCESS;
+        #endif
 	default:
 		ERROR_LOG(COMMON, "DeleteDirRecursively: Path type not supported");
 		return false;
 	}
 
-	// std::vector<FileInfo> files;
-	// GetFilesInDir(directory, &files, nullptr, GETFILES_GETHIDDEN);
-	// for (const auto &file : files) {
-	// 	if (file.isDirectory) {
-	// 		DeleteDirRecursively(file.fullName);
-	// 	} else {
-	// 		Delete(file.fullName);
-	// 	}
-	// }
-	return DeleteDir(directory);
+	std::vector<FileInfo> files;
+	GetFilesInDir(path, &files, nullptr, GETFILES_GETHIDDEN);
+	for (const auto &file : files) {
+		if (file.isDirectory) {
+			DeleteDirRecursively(file.fullName);
+		} else {
+			Delete(file.fullName);
+		}
+	}
+	return DeleteDir(path);
 }
 
 bool OpenFileInEditor(const Path &fileName) {
@@ -998,7 +1020,7 @@ bool OpenFileInEditor(const Path &fileName) {
 
 #if PPSSPP_PLATFORM(WINDOWS)
 #if PPSSPP_PLATFORM(UWP)
-	// Do nothing.
+	OpenFile(fileName.ToString());
 #else
 	ShellExecuteW(nullptr, L"open", fileName.ToWString().c_str(), nullptr, nullptr, SW_SHOW);
 #endif
@@ -1017,6 +1039,19 @@ bool OpenFileInEditor(const Path &fileName) {
 	}
 #endif
 	return true;
+}
+
+const Path GetCurDirectory() {
+#ifdef _WIN32
+	wchar_t buffer[4096];
+	size_t len = GetCurrentDirectory(sizeof(buffer) / sizeof(wchar_t), buffer);
+	std::string curDir = ConvertWStringToUTF8(buffer);
+	return Path(curDir);
+#else
+	char temp[4096]{};
+	getcwd(temp, 4096);
+	return Path(temp);
+#endif
 }
 
 const Path &GetExeDirectory() {
@@ -1168,29 +1203,36 @@ bool IOFile::Resize(uint64_t size)
 	return m_good;
 }
 
-bool ReadFileToString(bool text_file, const Path &filename, std::string &str) {
-	FILE *f = File::OpenCFile(filename, text_file ? "r" : "rb");
+bool ReadFileToStringOptions(bool textFile, bool allowShort, const Path &filename, std::string *str) {
+	FILE *f = File::OpenCFile(filename, textFile ? "r" : "rb");
 	if (!f)
 		return false;
 	// Warning: some files, like in /sys/, may return a fixed size like 4096.
 	size_t len = (size_t)File::GetFileSize(f);
 	bool success;
 	if (len == 0) {
+		// Just read until we can't read anymore.
 		size_t totalSize = 1024;
 		size_t totalRead = 0;
 		do {
 			totalSize *= 2;
-			str.resize(totalSize);
-			totalRead += fread(&str[totalRead], 1, totalSize - totalRead, f);
+			str->resize(totalSize);
+			totalRead += fread(&(*str)[totalRead], 1, totalSize - totalRead, f);
 		} while (totalRead == totalSize);
-		str.resize(totalRead);
+		str->resize(totalRead);
 		success = true;
 	} else {
-		str.resize(len);
-		size_t totalRead = fread(&str[0], 1, len, f);
-		str.resize(totalRead);
+		str->resize(len);
+		size_t totalRead = fread(&(*str)[0], 1, len, f);
+		str->resize(totalRead);
 		// Allow less, because some system files will report incorrect lengths.
-		success = totalRead <= len;
+		// Also, when reading text with CRLF, the read length may be shorter.
+		if (textFile) {
+			// totalRead doesn't take \r into account since they might be skipped in this mode.
+			// So let's just ask how far the cursor got.
+			totalRead = ftell(f);
+		}
+		success = allowShort ? (totalRead <= len) : (totalRead == len);
 	}
 	fclose(f);
 	return success;
@@ -1210,6 +1252,7 @@ uint8_t *ReadLocalFile(const Path &filename, size_t *size) {
 		return nullptr;
 	}
 	fseek(file, 0, SEEK_SET);
+	// NOTE: If you find ~10 memory leaks from here, with very varying sizes, it might be the VFPU LUTs.
 	uint8_t *contents = new uint8_t[f_size + 1];
 	if (fread(contents, 1, f_size, file) != f_size) {
 		delete[] contents;
@@ -1237,12 +1280,11 @@ bool WriteStringToFile(bool text_file, const std::string &str, const Path &filen
 	return true;
 }
 
-bool WriteDataToFile(bool text_file, const void* data, const unsigned int size, const Path &filename) {
+bool WriteDataToFile(bool text_file, const void* data, size_t size, const Path &filename) {
 	FILE *f = File::OpenCFile(filename, text_file ? "w" : "wb");
 	if (!f)
 		return false;
-	size_t len = size;
-	if (len != fwrite(data, 1, len, f))
+	if (size != fwrite(data, 1, size, f))
 	{
 		fclose(f);
 		return false;

@@ -6,6 +6,7 @@
 
 #include <cstdlib>
 #include <cstdint>
+#include "Common/File/DirListing.h"
 #include "napi/native_api.h"
 #include <native_window/external_window.h>
 #include <ace/xcomponent/native_interface_xcomponent.h>
