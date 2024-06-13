@@ -17,11 +17,24 @@
 
 #pragma once
 
+#include "ppsspp_config.h"
+
 #include "Common/CommonTypes.h"
 #include "Common/Swap.h"
 #include "GPU/GPU.h"
 #include "GPU/ge_constants.h"
 #include "GPU/Common/ShaderCommon.h"
+
+#if defined(_M_SSE)
+#include <emmintrin.h>
+#endif
+#if PPSSPP_ARCH(ARM_NEON)
+#if defined(_MSC_VER) && PPSSPP_ARCH(ARM64)
+#include <arm64_neon.h>
+#else
+#include <arm_neon.h>
+#endif
+#endif
 
 class PointerWrap;
 
@@ -443,7 +456,7 @@ struct GPUgstate {
 
 	// Real data in the context ends here
 
-	void Reset();
+	static void Reset();
 	void Save(u32_le *ptr);
 	void Restore(const u32_le *ptr);
 };
@@ -478,7 +491,7 @@ enum {
 	GPU_USE_VS_RANGE_CULLING = FLAG_BIT(3),
 	GPU_USE_BLEND_MINMAX = FLAG_BIT(4),
 	GPU_USE_LOGIC_OP = FLAG_BIT(5),
-	// Bit 6 is free.
+	GPU_USE_FRAGMENT_UBERSHADER = FLAG_BIT(6),
 	GPU_USE_TEXTURE_NPOT = FLAG_BIT(7),
 	GPU_USE_ANISOTROPY = FLAG_BIT(8),
 	GPU_USE_CLEAR_RAM_HACK = FLAG_BIT(9),
@@ -491,7 +504,7 @@ enum {
 	GPU_USE_DEPTH_TEXTURE = FLAG_BIT(16),
 	GPU_USE_ACCURATE_DEPTH = FLAG_BIT(17),
 	GPU_USE_GS_CULLING = FLAG_BIT(18),  // Geometry shader
-	// Bit 19 free.
+	GPU_USE_FRAMEBUFFER_ARRAYS = FLAG_BIT(19),
 	GPU_USE_FRAMEBUFFER_FETCH = FLAG_BIT(20),
 	GPU_SCALE_DEPTH_FROM_24BIT_TO_16BIT = FLAG_BIT(21),
 	GPU_ROUND_FRAGMENT_DEPTH_TO_16BIT = FLAG_BIT(22),
@@ -523,9 +536,13 @@ enum class SubmitType {
 	HW_SPLINE,
 };
 
+extern GPUgstate gstate;
+
 struct GPUStateCache {
-	bool Use(u32 flags) { return (useFlags_ & flags) != 0; } // Return true if ANY of flags are true.
-	bool UseAll(u32 flags) { return (useFlags_ & flags) == flags; } // Return true if ALL flags are true.
+	bool Use(u32 flags) const { return (useFlags_ & flags) != 0; } // Return true if ANY of flags are true.
+	bool UseAll(u32 flags) const { return (useFlags_ & flags) == flags; } // Return true if ALL flags are true.
+
+	u32 UseFlags() const { return useFlags_; }
 
 	uint64_t GetDirtyUniforms() { return dirty & DIRTY_ALL_UNIFORMS; }
 	void Dirty(u64 what) {
@@ -549,7 +566,7 @@ struct GPUStateCache {
 	void SetTextureFullAlpha(bool fullAlpha) {
 		if (fullAlpha != textureFullAlpha) {
 			textureFullAlpha = fullAlpha;
-			Dirty(DIRTY_FRAGMENTSHADER_STATE);
+			Dirty(DIRTY_FRAGMENTSHADER_STATE | DIRTY_TEX_ALPHA_MUL);
 		}
 	}
 	void SetNeedShaderTexclamp(bool need) {
@@ -567,10 +584,13 @@ struct GPUStateCache {
 		}
 	}
 	void SetTextureIsArray(bool isArrayTexture) {  // VK only
-		if (arrayTexture != isArrayTexture) {
-			arrayTexture = isArrayTexture;
+		if (textureIsArray != isArrayTexture) {
+			textureIsArray = isArrayTexture;
 			Dirty(DIRTY_FRAGMENTSHADER_STATE);
 		}
+	}
+	void SetTextureIsVideo(bool isVideo) {
+		textureIsVideo = isVideo;
 	}
 	void SetTextureIsBGRA(bool isBGRA) {
 		if (bgraTexture != isBGRA) {
@@ -578,16 +598,43 @@ struct GPUStateCache {
 			Dirty(DIRTY_FRAGMENTSHADER_STATE);
 		}
 	}
+	void SetTextureIsFramebuffer(bool isFramebuffer) {
+		if (textureIsFramebuffer != isFramebuffer) {
+			textureIsFramebuffer = isFramebuffer;
+			Dirty(DIRTY_UVSCALEOFFSET);
+		} else if (isFramebuffer) {
+			// Always dirty if it's a framebuffer, since the uniform value depends both
+			// on the specified texture size and the bound texture size. Makes things easier.
+			// TODO: Look at this again later.
+			Dirty(DIRTY_UVSCALEOFFSET);
+		}
+	}
 	void SetUseFlags(u32 newFlags) {
 		if (newFlags != useFlags_) {
+			if (useFlags_ != 0)
+				useFlagsChanged = true;
 			useFlags_ = newFlags;
-			// Recompile shaders and stuff?
 		}
 	}
 
 	// When checking for a single flag, use Use()/UseAll().
 	u32 GetUseFlags() const {
 		return useFlags_;
+	}
+
+	void UpdateUVScaleOffset() {
+#if defined(_M_SSE)
+		__m128i values = _mm_slli_epi32(_mm_load_si128((const __m128i *)&gstate.texscaleu), 8);
+		_mm_storeu_si128((__m128i *)&uv, values);
+#elif PPSSPP_ARCH(ARM_NEON)
+		const uint32x4_t values = vshlq_n_u32(vld1q_u32((const u32 *)&gstate.texscaleu), 8);
+		vst1q_u32((u32 *)&uv, values);
+#else
+		uv.uScale = getFloat24(gstate.texscaleu);
+		uv.vScale = getFloat24(gstate.texscalev);
+		uv.uOff = getFloat24(gstate.texoffsetu);
+		uv.vOff = getFloat24(gstate.texoffsetv);
+#endif
 	}
 
 private:
@@ -611,7 +658,10 @@ public:
 
 	bool bgraTexture;
 	bool needShaderTexClamp;
-	bool arrayTexture;
+	bool textureIsArray;
+	bool textureIsFramebuffer;
+	bool textureIsVideo;
+	bool useFlagsChanged;
 
 	float morphWeights[8];
 	u32 deferredVertTypeDirty;
@@ -643,6 +693,9 @@ public:
 	// We detect this case and go into a special drawing mode.
 	bool blueToAlpha;
 
+	// U/V is 1:1 to pixels. Can influence texture sampling.
+	bool pixelMapped;
+
 	// TODO: These should be accessed from the current VFB object directly.
 	u32 curRTWidth;
 	u32 curRTHeight;
@@ -667,14 +720,13 @@ public:
 	GEBufferFormat depalFramebufferFormat;
 
 	u32 getRelativeAddress(u32 data) const;
-	void Reset();
+	static void Reset();
 	void DoState(PointerWrap &p);
 };
 
 class GPUInterface;
 class GPUDebugInterface;
 
-extern GPUgstate gstate;
 extern GPUStateCache gstate_c;
 
 inline u32 GPUStateCache::getRelativeAddress(u32 data) const {

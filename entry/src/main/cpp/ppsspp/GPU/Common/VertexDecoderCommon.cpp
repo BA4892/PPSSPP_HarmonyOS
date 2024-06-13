@@ -24,11 +24,11 @@
 #include "Common/CPUDetect.h"
 #include "Common/Data/Convert/ColorConv.h"
 #include "Common/Log.h"
+#include "Common/LogReporting.h"
 #include "Core/Config.h"
 #include "Core/ConfigValues.h"
 #include "Core/MemMap.h"
 #include "Core/HDRemaster.h"
-#include "Core/Reporting.h"
 #include "Core/MIPS/JitCommon/JitCommon.h"
 #include "Core/Util/AudioFormat.h"  // for clamp_u8
 #include "GPU/Common/ShaderCommon.h"
@@ -36,12 +36,15 @@
 #include "GPU/ge_constants.h"
 #include "GPU/Math3D.h"
 #include "GPU/Common/VertexDecoderCommon.h"
+#include "GPU/Common/VertexDecoderHandwritten.h"
 
 static const u8 tcsize[4] = { 0, 2, 4, 8 }, tcalign[4] = { 0, 1, 2, 4 };
 static const u8 colsize[8] = { 0, 0, 0, 0, 2, 2, 2, 4 }, colalign[8] = { 0, 0, 0, 0, 2, 2, 2, 4 };
 static const u8 nrmsize[4] = { 0, 3, 6, 12 }, nrmalign[4] = { 0, 1, 2, 4 };
 static const u8 possize[4] = { 3, 3, 6, 12 }, posalign[4] = { 1, 1, 2, 4 };
 static const u8 wtsize[4] = { 0, 1, 2, 4 }, wtalign[4] = { 0, 1, 2, 4 };
+
+static constexpr bool validateJit = false;
 
 // When software skinning. This array is only used when non-jitted - when jitted, the matrix
 // is kept in registers.
@@ -58,7 +61,7 @@ int TranslateNumBones(int bones) {
 	return bones;
 }
 
-int DecFmtSize(u8 fmt) {
+static int DecFmtSize(u8 fmt) {
 	switch (fmt) {
 	case DEC_NONE: return 0;
 	case DEC_FLOAT_1: return 4;
@@ -81,7 +84,7 @@ int DecFmtSize(u8 fmt) {
 }
 
 void DecVtxFormat::ComputeID() {
-	id = w0fmt | (w1fmt << 4) | (uvfmt << 8) | (c0fmt << 12) | (c1fmt << 16) | (nrmfmt << 20) | (posfmt << 24);
+	id = w0fmt | (w1fmt << 4) | (uvfmt << 8) | (c0fmt << 12) | (c1fmt << 16) | (nrmfmt << 20);
 }
 
 void DecVtxFormat::InitializeFromID(uint32_t id) {
@@ -92,7 +95,6 @@ void DecVtxFormat::InitializeFromID(uint32_t id) {
 	c0fmt = ((id >> 12) & 0xF);
 	c1fmt = ((id >> 16) & 0xF);
 	nrmfmt = ((id >> 20) & 0xF);
-	posfmt = ((id >> 24) & 0xF);
 	w0off = 0;
 	w1off = w0off + DecFmtSize(w0fmt);
 	uvoff = w1off + DecFmtSize(w1fmt);
@@ -100,25 +102,16 @@ void DecVtxFormat::InitializeFromID(uint32_t id) {
 	c1off = c0off + DecFmtSize(c0fmt);
 	nrmoff = c1off + DecFmtSize(c1fmt);
 	posoff = nrmoff + DecFmtSize(nrmfmt);
-	stride = posoff + DecFmtSize(posfmt);
+	stride = posoff + DecFmtSize(PosFmt());
 }
 
 void GetIndexBounds(const void *inds, int count, u32 vertType, u16 *indexLowerBound, u16 *indexUpperBound) {
 	// Find index bounds. Could cache this in display lists.
 	// Also, this could be greatly sped up with SSE2/NEON, although rarely a bottleneck.
-	int lowerBound = 0x7FFFFFFF;
-	int upperBound = 0;
 	u32 idx = vertType & GE_VTYPE_IDX_MASK;
-	if (idx == GE_VTYPE_IDX_8BIT) {
-		const u8 *ind8 = (const u8 *)inds;
-		for (int i = 0; i < count; i++) {
-			u8 value = ind8[i];
-			if (value > upperBound)
-				upperBound = value;
-			if (value < lowerBound)
-				lowerBound = value;
-		}
-	} else if (idx == GE_VTYPE_IDX_16BIT) {
+	if (idx == GE_VTYPE_IDX_16BIT) {
+		uint16_t upperBound = 0;
+		uint16_t lowerBound = 0xFFFF;
 		const u16_le *ind16 = (const u16_le *)inds;
 		for (int i = 0; i < count; i++) {
 			u16 value = ind16[i];
@@ -127,7 +120,24 @@ void GetIndexBounds(const void *inds, int count, u32 vertType, u16 *indexLowerBo
 			if (value < lowerBound)
 				lowerBound = value;
 		}
+		*indexLowerBound = lowerBound;
+		*indexUpperBound = upperBound;
+	} else if (idx == GE_VTYPE_IDX_8BIT) {
+		uint8_t upperBound = 0;
+		uint8_t lowerBound = 0xFF;
+		const u8 *ind8 = (const u8 *)inds;
+		for (int i = 0; i < count; i++) {
+			u8 value = ind8[i];
+			if (value > upperBound)
+				upperBound = value;
+			if (value < lowerBound)
+				lowerBound = value;
+		}
+		*indexLowerBound = lowerBound;
+		*indexUpperBound = upperBound;
 	} else if (idx == GE_VTYPE_IDX_32BIT) {
+		int lowerBound = 0x7FFFFFFF;
+		int upperBound = 0;
 		WARN_LOG_REPORT_ONCE(indexBounds32, G3D, "GetIndexBounds: Decoding 32-bit indexes");
 		const u32_le *ind32 = (const u32_le *)inds;
 		for (int i = 0; i < count; i++) {
@@ -141,12 +151,16 @@ void GetIndexBounds(const void *inds, int count, u32 vertType, u16 *indexLowerBo
 			if (value < lowerBound)
 				lowerBound = value;
 		}
+		*indexLowerBound = (u16)lowerBound;
+		*indexUpperBound = (u16)upperBound;
 	} else {
-		lowerBound = 0;
-		upperBound = count - 1;
+		*indexLowerBound = 0;
+		if (count > 0) {
+			*indexUpperBound = count - 1;
+		} else {
+			*indexUpperBound = 0;
+		}
 	}
-	*indexLowerBound = (u16)lowerBound;
-	*indexUpperBound = (u16)upperBound;
 }
 
 void PrintDecodedVertex(const VertexReader &vtx) {
@@ -239,7 +253,41 @@ void VertexDecoder::Step_WeightsFloat() const
 
 void VertexDecoder::ComputeSkinMatrix(const float weights[8]) const {
 	memset(skinMatrix, 0, sizeof(skinMatrix));
-	for (int j = 0; j < nweights; j++) {
+	int count = nweights;
+#if PPSSPP_ARCH(SSE2)
+	__m128 skin0 = _mm_setzero_ps();
+	__m128 skin1 = _mm_setzero_ps();
+	__m128 skin2 = _mm_setzero_ps();
+	for (int j = 0; j < count; j++) {
+		const float *bone = &gstate.boneMatrix[j * 12];
+		if (weights[j] != 0.0f) {
+			__m128 w = _mm_set1_ps(weights[j]);
+			skin0 = _mm_add_ps(skin0, _mm_mul_ps(_mm_loadu_ps(bone), w));
+			skin1 = _mm_add_ps(skin1, _mm_mul_ps(_mm_loadu_ps(bone + 4), w));
+			skin2 = _mm_add_ps(skin2, _mm_mul_ps(_mm_loadu_ps(bone + 8), w));
+		}
+	}
+	_mm_store_ps(skinMatrix, skin0);
+	_mm_store_ps(skinMatrix + 4, skin1);
+	_mm_store_ps(skinMatrix + 8, skin2);
+#elif PPSSPP_ARCH(ARM_NEON)
+	float32x4_t skin0 = vdupq_n_f32(0.0f);
+	float32x4_t skin1 = vdupq_n_f32(0.0f);
+	float32x4_t skin2 = vdupq_n_f32(0.0f);
+	for (int j = 0; j < count; j++) {
+		const float *bone = &gstate.boneMatrix[j * 12];
+		if (weights[j] != 0.0f) {
+			float32x4_t w = vdupq_n_f32(weights[j]);
+			skin0 = vaddq_f32(skin0, vmulq_f32(vld1q_f32(bone), w));
+			skin1 = vaddq_f32(skin1, vmulq_f32(vld1q_f32(bone + 4), w));
+			skin2 = vaddq_f32(skin2, vmulq_f32(vld1q_f32(bone + 8), w));
+		}
+	}
+	vst1q_f32(skinMatrix, skin0);
+	vst1q_f32(skinMatrix + 4, skin1);
+	vst1q_f32(skinMatrix + 8, skin2);
+#else
+	for (int j = 0; j < count; j++) {
 		const float *bone = &gstate.boneMatrix[j * 12];
 		if (weights[j] != 0.0f) {
 			for (int i = 0; i < 12; i++) {
@@ -247,6 +295,7 @@ void VertexDecoder::ComputeSkinMatrix(const float weights[8]) const {
 			}
 		}
 	}
+#endif
 }
 
 void VertexDecoder::Step_WeightsU8Skin() const {
@@ -340,29 +389,29 @@ void VertexDecoder::Step_TcFloatThrough() const
 void VertexDecoder::Step_TcU8Prescale() const {
 	float *uv = (float *)(decoded_ + decFmt.uvoff);
 	const u8 *uvdata = (const u8 *)(ptr_ + tcoff);
-	uv[0] = (float)uvdata[0] * (1.f / 128.f) * gstate_c.uv.uScale + gstate_c.uv.uOff;
-	uv[1] = (float)uvdata[1] * (1.f / 128.f) * gstate_c.uv.vScale + gstate_c.uv.vOff;
+	uv[0] = (float)uvdata[0] * (1.f / 128.f) * prescaleUV_->uScale + prescaleUV_->uOff;
+	uv[1] = (float)uvdata[1] * (1.f / 128.f) * prescaleUV_->vScale + prescaleUV_->vOff;
 }
 
 void VertexDecoder::Step_TcU16Prescale() const {
 	float *uv = (float *)(decoded_ + decFmt.uvoff);
 	const u16_le *uvdata = (const u16_le *)(ptr_ + tcoff);
-	uv[0] = (float)uvdata[0] * (1.f / 32768.f) * gstate_c.uv.uScale + gstate_c.uv.uOff;
-	uv[1] = (float)uvdata[1] * (1.f / 32768.f) * gstate_c.uv.vScale + gstate_c.uv.vOff;
+	uv[0] = (float)uvdata[0] * (1.f / 32768.f) * prescaleUV_->uScale + prescaleUV_->uOff;
+	uv[1] = (float)uvdata[1] * (1.f / 32768.f) * prescaleUV_->vScale + prescaleUV_->vOff;
 }
 
 void VertexDecoder::Step_TcU16DoublePrescale() const {
 	float *uv = (float *)(decoded_ + decFmt.uvoff);
 	const u16_le *uvdata = (const u16_le *)(ptr_ + tcoff);
-	uv[0] = (float)uvdata[0] * (1.f / 16384.f) * gstate_c.uv.uScale + gstate_c.uv.uOff;
-	uv[1] = (float)uvdata[1] * (1.f / 16384.f) * gstate_c.uv.vScale + gstate_c.uv.vOff;
+	uv[0] = (float)uvdata[0] * (1.f / 16384.f) * prescaleUV_->uScale + prescaleUV_->uOff;
+	uv[1] = (float)uvdata[1] * (1.f / 16384.f) * prescaleUV_->vScale + prescaleUV_->vOff;
 }
 
 void VertexDecoder::Step_TcFloatPrescale() const {
 	float *uv = (float *)(decoded_ + decFmt.uvoff);
 	const float_le *uvdata = (const float_le *)(ptr_ + tcoff);
-	uv[0] = uvdata[0] * gstate_c.uv.uScale + gstate_c.uv.uOff;
-	uv[1] = uvdata[1] * gstate_c.uv.vScale + gstate_c.uv.vOff;
+	uv[0] = uvdata[0] * prescaleUV_->uScale + prescaleUV_->uOff;
+	uv[1] = uvdata[1] * prescaleUV_->vScale + prescaleUV_->vOff;
 }
 
 void VertexDecoder::Step_TcU8MorphToFloat() const {
@@ -436,8 +485,8 @@ void VertexDecoder::Step_TcU8PrescaleMorph() const {
 	}
 
 	float *out = (float *)(decoded_ + decFmt.uvoff);
-	out[0] = uv[0] * gstate_c.uv.uScale + gstate_c.uv.uOff;
-	out[1] = uv[1] * gstate_c.uv.vScale + gstate_c.uv.vOff;
+	out[0] = uv[0] * prescaleUV_->uScale + prescaleUV_->uOff;
+	out[1] = uv[1] * prescaleUV_->vScale + prescaleUV_->vOff;
 }
 
 void VertexDecoder::Step_TcU16PrescaleMorph() const {
@@ -451,8 +500,8 @@ void VertexDecoder::Step_TcU16PrescaleMorph() const {
 	}
 
 	float *out = (float *)(decoded_ + decFmt.uvoff);
-	out[0] = uv[0] * gstate_c.uv.uScale + gstate_c.uv.uOff;
-	out[1] = uv[1] * gstate_c.uv.vScale + gstate_c.uv.vOff;
+	out[0] = uv[0] * prescaleUV_->uScale + prescaleUV_->uOff;
+	out[1] = uv[1] * prescaleUV_->vScale + prescaleUV_->vOff;
 }
 
 void VertexDecoder::Step_TcU16DoublePrescaleMorph() const {
@@ -466,8 +515,8 @@ void VertexDecoder::Step_TcU16DoublePrescaleMorph() const {
 	}
 
 	float *out = (float *)(decoded_ + decFmt.uvoff);
-	out[0] = uv[0] * gstate_c.uv.uScale + gstate_c.uv.uOff;
-	out[1] = uv[1] * gstate_c.uv.vScale + gstate_c.uv.vOff;
+	out[0] = uv[0] * prescaleUV_->uScale + prescaleUV_->uOff;
+	out[1] = uv[1] * prescaleUV_->vScale + prescaleUV_->vOff;
 }
 
 void VertexDecoder::Step_TcFloatPrescaleMorph() const {
@@ -481,8 +530,8 @@ void VertexDecoder::Step_TcFloatPrescaleMorph() const {
 	}
 
 	float *out = (float *)(decoded_ + decFmt.uvoff);
-	out[0] = uv[0] * gstate_c.uv.uScale + gstate_c.uv.uOff;
-	out[1] = uv[1] * gstate_c.uv.vScale + gstate_c.uv.vOff;
+	out[0] = uv[0] * prescaleUV_->uScale + prescaleUV_->uOff;
+	out[1] = uv[1] * prescaleUV_->vScale + prescaleUV_->vOff;
 }
 
 void VertexDecoder::Step_ColorInvalid() const
@@ -492,40 +541,39 @@ void VertexDecoder::Step_ColorInvalid() const
 
 void VertexDecoder::Step_Color565() const
 {
-	u8 *c = decoded_ + decFmt.c0off;
 	u16 cdata = *(const u16_le *)(ptr_ + coloff);
-	c[0] = Convert5To8(cdata & 0x1f);
-	c[1] = Convert6To8((cdata >> 5) & 0x3f);
-	c[2] = Convert5To8((cdata >> 11) & 0x1f);
-	c[3] = 255;
-	// Always full alpha.
+	u32 *c = (u32 *)(decoded_ + decFmt.c0off);
+	*c = RGB565ToRGBA8888(cdata);
 }
 
 void VertexDecoder::Step_Color5551() const
 {
-	u8 *c = decoded_ + decFmt.c0off;
 	u16 cdata = *(const u16_le *)(ptr_ + coloff);
-	gstate_c.vertexFullAlpha = gstate_c.vertexFullAlpha && (cdata >> 15) != 0;
-	c[0] = Convert5To8(cdata & 0x1f);
-	c[1] = Convert5To8((cdata >> 5) & 0x1f);
-	c[2] = Convert5To8((cdata >> 10) & 0x1f);
-	c[3] = (cdata >> 15) ? 255 : 0;
+	u32 *c = (u32 *)(decoded_ + decFmt.c0off);
+	int alpha = (cdata >> 15);
+	if (!alpha) {
+		gstate_c.vertexFullAlpha = false;
+	}
+	*c = RGBA5551ToRGBA8888(cdata);
 }
 
 void VertexDecoder::Step_Color4444() const
 {
-	u8 *c = decoded_ + decFmt.c0off;
 	u16 cdata = *(const u16_le *)(ptr_ + coloff);
-	gstate_c.vertexFullAlpha = gstate_c.vertexFullAlpha && (cdata >> 12) == 0xF;
-	for (int j = 0; j < 4; j++)
-		c[j] = Convert4To8((cdata >> (j * 4)) & 0xF);
+	u32 *c = (u32 *)(decoded_ + decFmt.c0off);
+	if ((cdata >> 12) != 0xF) {
+		gstate_c.vertexFullAlpha = false;
+	}
+	*c = RGBA4444ToRGBA8888(cdata);
 }
 
 void VertexDecoder::Step_Color8888() const
 {
 	u8 *c = decoded_ + decFmt.c0off;
 	const u8 *cdata = (const u8*)(ptr_ + coloff);
-	gstate_c.vertexFullAlpha = gstate_c.vertexFullAlpha && cdata[3] == 255;
+	if (cdata[3] != 255) {
+		gstate_c.vertexFullAlpha = false;
+	}
 	memcpy(c, cdata, sizeof(u8) * 4);
 }
 
@@ -544,7 +592,7 @@ void VertexDecoder::Step_Color565Morph() const
 		c[i] = clamp_u8((int)col[i]);
 	}
 	c[3] = 255;
-	// Always full alpha.
+	// Always full alpha. (Is this true??)
 }
 
 void VertexDecoder::Step_Color5551Morph() const
@@ -610,9 +658,9 @@ void VertexDecoder::Step_NormalS8ToFloat() const
 {
 	float *normal = (float *)(decoded_ + decFmt.nrmoff);
 	const s8 *sv = (const s8*)(ptr_ + nrmoff);
-	normal[0] = sv[0] * (1.0f / 128.0f);
-	normal[1] = sv[1] * (1.0f / 128.0f);
-	normal[2] = sv[2] * (1.0f / 128.0f);
+	normal[0] = (float)sv[0] * (1.0f / 128.0f);
+	normal[1] = (float)sv[1] * (1.0f / 128.0f);
+	normal[2] = (float)sv[2] * (1.0f / 128.0f);
 }
 
 void VertexDecoder::Step_NormalS16() const
@@ -1176,7 +1224,7 @@ void VertexDecoder::SetVertexType(u32 fmt, const VertexDecoderOptions &options, 
 
 		steps_[numSteps_++] = morphcount == 1 ? colstep[col] : colstep_morph[col];
 
-		// All color formats decode to DEC_U8_4 currently.
+		// All color formats decode to DEC_U8_4.
 		// They can become floats later during transform though.
 		decFmt.c0fmt = DEC_U8_4;
 		decFmt.c0off = decOff;
@@ -1238,23 +1286,21 @@ void VertexDecoder::SetVertexType(u32 fmt, const VertexDecoderOptions &options, 
 		if (posalign[pos] > biggest)
 			biggest = posalign[pos];
 
+		// We don't set posfmt because it's always DEC_FLOAT_3.
 		if (throughmode) {
 			steps_[numSteps_++] = posstep_through[pos];
-			decFmt.posfmt = DEC_FLOAT_3;
 		} else {
 			if (skinInDecode) {
 				steps_[numSteps_++] = morphcount == 1 ? posstep_skin[pos] : posstep_morph_skin[pos];
-				decFmt.posfmt = DEC_FLOAT_3;
 			} else {
 				steps_[numSteps_++] = morphcount == 1 ? posstep[pos] : posstep_morph[pos];
-				decFmt.posfmt = DEC_FLOAT_3;
 			}
 		}
 		decFmt.posoff = decOff;
-		decOff += DecFmtSize(decFmt.posfmt);
+		decOff += DecFmtSize(DecVtxFormat::PosFmt());
 	}
 
-	decFmt.stride = decOff;
+	decFmt.stride = align(decOff, 4);
 
 	decFmt.ComputeID();
 
@@ -1265,16 +1311,31 @@ void VertexDecoder::SetVertexType(u32 fmt, const VertexDecoderOptions &options, 
 
 	if (reportNoPos) {
 		char temp[256]{};
-		ToString(temp);
+		ToString(temp, true);
 		ERROR_LOG_REPORT(G3D, "Vertices without position found: (%08x) %s", fmt_, temp);
 	}
 
-	_assert_msg_(decFmt.posfmt == DEC_FLOAT_3, "Reader only supports float pos");
 	_assert_msg_(decFmt.uvfmt == DEC_FLOAT_2 || decFmt.uvfmt == DEC_NONE, "Reader only supports float UV");
+
+	// Only use the handwritten decoders if we have SSE or NEON. Don't want to use these on RISC-V, probably?
+#if PPSSPP_ARCH(ARM_NEON) || PPSSPP_ARCH(SSE2)
+	// See GetVertTypeID
+	uint32_t fmtWithoutSkinFlag = (fmt_ & ~0x04000000);
+	if (fmtWithoutSkinFlag == (GE_VTYPE_TC_8BIT | GE_VTYPE_COL_5551 | GE_VTYPE_POS_16BIT)) {
+		// Can skip looking up in the JIT.
+		jitted_ = &VtxDec_Tu8_C5551_Ps16;
+		return;
+	}
+	// Fails to update alphaFull properly.
+	else if (!options.expand8BitNormalsToFloat && fmtWithoutSkinFlag == (GE_VTYPE_TC_16BIT | GE_VTYPE_NRM_8BIT | GE_VTYPE_COL_8888 | GE_VTYPE_POS_FLOAT)) {
+		jitted_ = &VtxDec_Tu16_C8888_Pfloat;
+		return;
+	}
+#endif
 
 	// Attempt to JIT as well. But only do that if the main CPU JIT is enabled, in order to aid
 	// debugging attempts - if the main JIT doesn't work, this one won't do any better, probably.
-	if (jitCache && g_Config.bVertexDecoderJit && g_Config.iCpuCore == (int)CPUCore::JIT) {
+	if (jitCache) {
 		jitted_ = jitCache->Compile(*this, &jittedSize_);
 		if (!jitted_) {
 			WARN_LOG(G3D, "Vertex decoder JIT failed! fmt = %08x (%s)", fmt_, GetString(SHADER_STRING_SHORT_DESC).c_str());
@@ -1282,14 +1343,20 @@ void VertexDecoder::SetVertexType(u32 fmt, const VertexDecoderOptions &options, 
 	}
 }
 
-void VertexDecoder::DecodeVerts(u8 *decodedptr, const void *verts, int indexLowerBound, int indexUpperBound) const {
+void VertexDecoder::DecodeVerts(u8 *decodedptr, const void *verts, const UVScale *uvScaleOffset, int indexLowerBound, int indexUpperBound) const {
+	// A single 0 is acceptable for point lists.
+	_dbg_assert_(indexLowerBound <= indexUpperBound);
+
 	// Decode the vertices within the found bounds, once each
 	// decoded_ and ptr_ are used in the steps, so can't be turned into locals for speed.
-	decoded_ = decodedptr;
-	ptr_ = (const u8*)verts + indexLowerBound * size;
+	const u8 *startPtr = (const u8*)verts + indexLowerBound * size;
 
 	int count = indexUpperBound - indexLowerBound + 1;
 	int stride = decFmt.stride;
+
+#ifdef _DEBUG
+	decodedCount += count;
+#endif
 
 	// Check alignment before running the decoder, as we may crash if it's bad (as should the real PSP but doesn't always)
 	if (((uintptr_t)verts & (biggest - 1)) != 0) {
@@ -1298,10 +1365,13 @@ void VertexDecoder::DecodeVerts(u8 *decodedptr, const void *verts, int indexLowe
 		return;
 	}
 
-	if (jitted_) {
+	if (jitted_ && !validateJit) {
 		// We've compiled the steps into optimized machine code, so just jump!
-		jitted_(ptr_, decoded_, count);
+		jitted_(startPtr, decodedptr, count, uvScaleOffset);
 	} else {
+		ptr_ = startPtr;
+		decoded_ = decodedptr;
+		prescaleUV_ = uvScaleOffset;
 		// Interpret the decode steps
 		for (; count; count--) {
 			for (int i = 0; i < numSteps_; i++) {
@@ -1310,18 +1380,140 @@ void VertexDecoder::DecodeVerts(u8 *decodedptr, const void *verts, int indexLowe
 			ptr_ += size;
 			decoded_ += stride;
 		}
+
+		if (jitted_ && validateJit) {
+			CompareToJit(startPtr, decodedptr, indexUpperBound - indexLowerBound + 1, uvScaleOffset);
+		}
 	}
 }
 
-static const char *posnames[4] = { "?", "s8", "s16", "f" };
-static const char *nrmnames[4] = { "", "s8", "s16", "f" };
-static const char *tcnames[4] = { "", "u8", "u16", "f" };
-static const char *idxnames[4] = { "-", "u8", "u16", "?" };
-static const char *weightnames[4] = { "-", "u8", "u16", "f" };
-static const char *colnames[8] = { "", "?", "?", "?", "565", "5551", "4444", "8888" };
+static float LargestAbsDiff(Vec4f a, Vec4f b, int n) {
+	Vec4f delta = a - b;
+	float largest = 0;
+	for (int i = 0; i < n; ++ i) {
+		largest = std::max(largest, fabsf(delta[i]));
+	}
+	return largest;
+}
 
-int VertexDecoder::ToString(char *output) const {
-	char * start = output;
+static bool DecodedVertsAreSimilar(const VertexReader &vtx1, const VertexReader &vtx2) {
+	Vec4f vec1{}, vec2{};
+	if (vtx1.hasNormal()) {
+		vtx1.ReadNrm(vec1.AsArray());
+		vtx2.ReadNrm(vec2.AsArray());
+		float diff = LargestAbsDiff(vec1, vec2, 3);
+		if (diff >= 1.0 / 512.0f) {
+			WARN_LOG(G3D, "Normal diff %f", diff);
+			return false;
+		}
+	}
+	if (vtx1.hasUV()) {
+		vtx1.ReadUV(vec1.AsArray());
+		vtx2.ReadUV(vec2.AsArray());
+		float diff = LargestAbsDiff(vec1, vec2, 2);
+		if (diff >= 1.0 / 512.0f) {
+			WARN_LOG(G3D, "UV diff %f", diff);
+			return false;
+		}
+	}
+	if (vtx1.hasColor0()) {
+		vtx1.ReadColor0(vec1.AsArray());
+		vtx2.ReadColor0(vec2.AsArray());
+		float diff = LargestAbsDiff(vec1, vec2, 4);
+		if (diff >= 1.0 / 255.0f) {
+			WARN_LOG(G3D, "Color0 diff %f", diff);
+			return false;
+		}
+	}
+	if (vtx1.hasColor1()) {
+		vtx1.ReadColor1(vec1.AsArray());
+		vtx2.ReadColor1(vec2.AsArray());
+		float diff = LargestAbsDiff(vec1, vec2, 4);
+		if (diff >= 1.0 / 255.0f) {
+			WARN_LOG(G3D, "Color1 diff %f", diff);
+			return false;
+		}
+	}
+	vtx1.ReadPos(vec1.AsArray());
+	vtx2.ReadPos(vec2.AsArray());
+	float diff = LargestAbsDiff(vec1, vec2, 3);
+	if (diff >= 1.0 / 512.0f) {
+		WARN_LOG(G3D, "Pos diff %f", diff);
+		return false;
+	}
+
+	return true;
+}
+
+void VertexDecoder::CompareToJit(const u8 *startPtr, u8 *decodedptr, int count, const UVScale *uvScaleOffset) const {
+	std::vector<uint8_t> jittedBuffer(decFmt.stride * count);
+	jitted_(startPtr, &jittedBuffer[0], count, uvScaleOffset);
+
+	VertexReader controlReader(decodedptr, GetDecVtxFmt(), fmt_);
+	VertexReader jittedReader(&jittedBuffer[0], GetDecVtxFmt(), fmt_);
+	for (int i = 0; i < count; ++i) {
+		int off = decFmt.stride * i;
+		controlReader.Goto(i);
+		jittedReader.Goto(i);
+		if (!DecodedVertsAreSimilar(controlReader, jittedReader)) {
+			char name[512]{};
+			ToString(name, true);
+			ERROR_LOG(G3D, "Encountered vertexjit mismatch at %d/%d for %s", i, count, name);
+			if (morphcount > 1) {
+				printf("Morph:\n");
+				for (int j = 0; j < morphcount; ++j) {
+					printf("  %f\n", gstate_c.morphWeights[j]);
+				}
+			}
+			if (weighttype) {
+				printf("Bones:\n");
+				for (int j = 0; j < nweights; ++j) {
+					for (int k = 0; k < 4; ++k) {
+						if (k == 0)
+							printf(" *");
+						else
+							printf("  ");
+						printf(" %f,%f,%f\n", gstate.boneMatrix[j * 12 + k * 3 + 0], gstate.boneMatrix[j * 12 + k * 3 + 1], gstate.boneMatrix[j * 12 + k * 3 + 2]);
+					}
+				}
+			}
+			printf("Src:\n");
+			const u8 *s = startPtr + i * size;
+			for (int j = 0; j < size; ++j) {
+				int oneoffset = j % onesize_;
+				if (oneoffset == weightoff && weighttype)
+					printf(" W:");
+				else if (oneoffset == tcoff && tc)
+					printf(" T:");
+				else if (oneoffset == coloff && col)
+					printf(" C:");
+				else if (oneoffset == nrmoff && nrm)
+					printf(" N:");
+				else if (oneoffset == posoff)
+					printf(" P:");
+				printf("%02x ", s[j]);
+				if (oneoffset == onesize_ - 1)
+					printf("\n");
+			}
+			printf("Interpreted vertex:\n");
+			PrintDecodedVertex(controlReader);
+			printf("Jit vertex:\n");
+			PrintDecodedVertex(jittedReader);
+			Crash();
+		}
+	}
+}
+
+static const char * const posnames[4] = { "?", "s8", "s16", "f" };
+static const char * const nrmnames[4] = { "", "s8", "s16", "f" };
+static const char * const tcnames[4] = { "", "u8", "u16", "f" };
+static const char * const idxnames[4] = { "-", "u8", "u16", "?" };
+static const char * const weightnames[4] = { "-", "u8", "u16", "f" };
+static const char * const colnames[8] = { "", "?", "?", "?", "565", "5551", "4444", "8888" };
+
+int VertexDecoder::ToString(char *output, bool spaces) const {
+	char *start = output;
+	output += sprintf(output, "[%08x] ", fmt_);
 	output += sprintf(output, "P: %s ", posnames[pos]);
 	if (nrm)
 		output += sprintf(output, "N: %s ", nrmnames[nrm]);
@@ -1338,15 +1530,28 @@ int VertexDecoder::ToString(char *output) const {
 	if (throughmode)
 		output += sprintf(output, " (through)");
 
-	output += sprintf(output, " (size: %i)", VertexSize());
+	output += sprintf(output, " (%ib)", VertexSize());
+
+	if (!spaces) {
+		size_t len = strlen(start);
+		for (int i = 0; i < len; i++) {
+			if (start[i] == ' ')
+				start[i] = '_';
+		}
+	}
+
+#ifdef _DEBUG
+	output += sprintf(output, " (%llu)", (long long)decodedCount);
+#endif
+
 	return output - start;
 }
 
-std::string VertexDecoder::GetString(DebugShaderStringType stringType) {
+std::string VertexDecoder::GetString(DebugShaderStringType stringType) const {
 	char buffer[256];
 	switch (stringType) {
 	case SHADER_STRING_SHORT_DESC:
-		ToString(buffer);
+		ToString(buffer, true);
 		return std::string(buffer);
 	case SHADER_STRING_SOURCE_CODE:
 		{
@@ -1359,11 +1564,13 @@ std::string VertexDecoder::GetString(DebugShaderStringType stringType) {
 			lines = DisassembleArm2((const u8 *)jitted_, jittedSize_);
 #elif PPSSPP_ARCH(X86) || PPSSPP_ARCH(AMD64)
 			lines = DisassembleX86((const u8 *)jitted_, jittedSize_);
+#elif PPSSPP_ARCH(RISCV64)
+			lines = DisassembleRV64((const u8 *)jitted_, jittedSize_);
 #else
 			// No disassembler defined
 #endif
 			std::string buffer;
-			for (auto line : lines) {
+			for (const auto &line : lines) {
 				buffer += line;
 				buffer += "\n";
 			}
@@ -1397,7 +1604,7 @@ VertexDecoderJitCache::VertexDecoderJitCache()
 }
 
 void VertexDecoderJitCache::Clear() {
-	if (g_Config.iCpuCore == (int)CPUCore::JIT) {
+	if (g_Config.iCpuCore == (int)CPUCore::JIT || g_Config.iCpuCore == (int)CPUCore::JIT_IR) {
 		ClearCodeSpace(0);
 	}
 }

@@ -20,6 +20,7 @@
 #include <vector>
 #include <string>
 #include <cstring>
+#include <cstdint>
 #include <ctime>
 
 #include "Common.h"
@@ -34,6 +35,11 @@ enum FileAccess {
 	FILEACCESS_CREATE   = 8,
 	FILEACCESS_TRUNCATE = 16,
 	FILEACCESS_EXCL     = 32,
+
+	FILEACCESS_PSP_FLAGS = 63,  // Sum of all the above.
+
+	// Non-PSP flags
+	FILEACCESS_PPSSPP_QUIET = 128,
 };
 
 enum FileMove {
@@ -77,6 +83,10 @@ public:
 class SequentialHandleAllocator : public IHandleAllocator {
 public:
 	SequentialHandleAllocator() : handle_(1) {}
+
+	SequentialHandleAllocator(SequentialHandleAllocator &) = delete;
+	void operator =(SequentialHandleAllocator &) = delete;
+
 	u32 GetNewHandle() override {
 		u32 res = handle_++;
 		if (handle_ < 0) {

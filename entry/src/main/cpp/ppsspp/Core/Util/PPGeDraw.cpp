@@ -18,6 +18,8 @@
 #include <algorithm>
 
 #include "ext/xxhash.h"
+
+#include "Common/System/System.h"
 #include "Common/Data/Color/RGBAUtil.h"
 #include "Common/File/VFS/VFS.h"
 #include "Common/Data/Format/ZIMLoad.h"
@@ -31,7 +33,6 @@
 #include "Core/Config.h"
 #include "Common/BitScan.h"
 #include "Core/HDRemaster.h"
-#include "Core/Host.h"
 #include "GPU/ge_constants.h"
 #include "GPU/GPUState.h"
 #include "GPU/GPUInterface.h"
@@ -125,10 +126,13 @@ struct PPGeTextDrawerCacheKey {
 	int align;
 	float wrapWidth;
 };
+
 struct PPGeTextDrawerImage {
+	PPGeTextDrawerImage() : entry(0) {}
 	TextStringEntry entry;
 	u32 ptr;
 };
+
 static std::map<PPGeTextDrawerCacheKey, PPGeTextDrawerImage> textDrawerImages;
 
 void PPGeSetDrawContext(Draw::DrawContext *draw) {
@@ -136,7 +140,7 @@ void PPGeSetDrawContext(Draw::DrawContext *draw) {
 }
 
 // Overwrite the current text lines buffer so it can be drawn later.
-void PPGePrepareText(const char *text, float x, float y, PPGeAlign align, float scale, float lineHeightScale,
+void PPGePrepareText(std::string_view text, float x, float y, PPGeAlign align, float scale, float lineHeightScale,
 	int WrapType = PPGE_LINE_NONE, int wrapWidth = 0);
 
 // These functions must be called between PPGeBegin and PPGeEnd.
@@ -196,9 +200,11 @@ static void Vertex(float x, float y, float u, float v, int tw, int th, u32 color
 
 static void EndVertexDataAndDraw(int prim) {
 	_assert_msg_(vertexStart != 0, "Missing matching call to BeginVertexData()");
-	NotifyMemInfo(MemBlockFlags::WRITE, vertexStart, dataWritePtr - vertexStart, "PPGe Vertex");
-	WriteCmdAddrWithBase(GE_CMD_VADDR, vertexStart);
-	WriteCmd(GE_CMD_PRIM, (prim << 16) | vertexCount);
+	if (vertexCount != 0) {
+		NotifyMemInfo(MemBlockFlags::WRITE, vertexStart, dataWritePtr - vertexStart, "PPGe Vertex");
+		WriteCmdAddrWithBase(GE_CMD_VADDR, vertexStart);
+		WriteCmd(GE_CMD_PRIM, (prim << 16) | vertexCount);
+	}
 	vertexStart = 0;
 }
 
@@ -237,7 +243,7 @@ void __PPGeSetupListArgs()
 
 void __PPGeInit() {
 	// PPGe isn't really important for headless, and LoadZIM takes a long time.
-	bool skipZIM = host->ShouldSkipUI();
+	bool skipZIM = System_GetPropertyBool(SYSPROP_SKIP_UI);
 
 	u8 *imageData[12]{};
 	int width[12]{};
@@ -252,7 +258,7 @@ void __PPGeInit() {
 	if (loadedZIM) {
 		size_t atlas_data_size;
 		if (!g_ppge_atlas.IsMetadataLoaded()) {
-			uint8_t *atlas_data = VFSReadFile("ppge_atlas.meta", &atlas_data_size);
+			uint8_t *atlas_data = g_VFS.ReadFile("ppge_atlas.meta", &atlas_data_size);
 			if (atlas_data)
 				g_ppge_atlas.Load(atlas_data, atlas_data_size);
 			delete[] atlas_data;
@@ -276,7 +282,7 @@ void __PPGeInit() {
 	NotifyMemInfo(MemBlockFlags::WRITE, palette.ptr, 16 * sizeof(u16_le), "PPGe Palette");
 
 	const u32_le *imagePtr = (u32_le *)imageData[0];
-	u8 *ramPtr = atlasPtr == 0 ? nullptr : (u8 *)Memory::GetPointer(atlasPtr);
+	u8 *ramPtr = atlasPtr == 0 ? nullptr : (u8 *)Memory::GetPointerRange(atlasPtr, atlasSize);
 
 	// Palettize to 4-bit, the easy way.
 	for (int i = 0; i < width[0] * height[0] / 2; i++) {
@@ -325,7 +331,7 @@ void __PPGeDoState(PointerWrap &p)
 	} else {
 		// Memory was already updated by this point, so check directly.
 		if (atlasPtr != 0) {
-			savedHash = XXH3_64bits(Memory::GetPointer(atlasPtr), atlasWidth * atlasHeight / 2);
+			savedHash = XXH3_64bits(Memory::GetPointerRange(atlasPtr, atlasWidth * atlasHeight / 2), atlasWidth * atlasHeight / 2);
 		} else {
 			savedHash ^= 1;
 		}
@@ -516,7 +522,7 @@ static const AtlasChar *PPGeGetChar(const AtlasFont &atlasfont, unsigned int cva
 }
 
 // Break a single text string into mutiple lines.
-static AtlasTextMetrics BreakLines(const char *text, const AtlasFont &atlasfont, float x, float y, 
+static AtlasTextMetrics BreakLines(std::string_view text, const AtlasFont &atlasfont, float x, float y, 
 									PPGeAlign align, float scale, float lineHeightScale, int wrapType, float wrapWidth, bool dryRun)
 {
 	y += atlasfont.ascend * scale;
@@ -766,11 +772,11 @@ static bool HasTextDrawer() {
 	return textDrawer != nullptr;
 }
 
-static std::string PPGeSanitizeText(const std::string &text) {
+static std::string PPGeSanitizeText(std::string_view text) {
 	return SanitizeUTF8(text);
 }
 
-void PPGeMeasureText(float *w, float *h, const char *text, float scale, int WrapType, int wrapWidth) {
+void PPGeMeasureText(float *w, float *h, std::string_view text, float scale, int WrapType, int wrapWidth) {
 	std::string s = PPGeSanitizeText(text);
 
 	if (HasTextDrawer()) {
@@ -782,7 +788,7 @@ void PPGeMeasureText(float *w, float *h, const char *text, float scale, int Wrap
 		if (WrapType & PPGE_LINE_USE_ELLIPSIS)
 			dtalign |= FLAG_ELLIPSIZE_TEXT;
 		Bounds b(0, 0, wrapWidth <= 0 ? 480.0f : wrapWidth, 272.0f);
-		textDrawer->MeasureStringRect(s2.c_str(), s2.size(), b, &mw, &mh, dtalign);
+		textDrawer->MeasureStringRect(s2, b, &mw, &mh, dtalign);
 
 		if (w)
 			*w = mw;
@@ -805,7 +811,7 @@ void PPGeMeasureText(float *w, float *h, const char *text, float scale, int Wrap
 	if (h) *h = metrics.lineHeight * metrics.numLines;
 }
 
-void PPGePrepareText(const char *text, float x, float y, PPGeAlign align, float scale, float lineHeightScale, int WrapType, int wrapWidth)
+void PPGePrepareText(std::string_view text, float x, float y, PPGeAlign align, float scale, float lineHeightScale, int WrapType, int wrapWidth)
 {
 	const AtlasFont &atlasfont = g_ppge_atlas.fonts[0];
 	if (!g_ppge_atlas.IsMetadataLoaded() || g_ppge_atlas.num_fonts < 1) {
@@ -821,30 +827,67 @@ static void PPGeResetCurrentText() {
 	char_lines_metrics = zeroBox;
 }
 
-// Draws some text using the one font we have.
-// Mostly rewritten.
-void PPGeDrawCurrentText(u32 color)
-{
-	if (dlPtr)
-	{
+// Draws some text using the one font we have in the atlas.
+void PPGeDrawCurrentText(u32 color) {
+	// If the atlas is larger than 512x512, need to use windows into it.
+	bool useTextureWindow = g_Config.bSoftwareRendering && (atlasWidth > 512 || atlasHeight > 512);
+	uint32_t texturePosX = 0;
+	uint32_t texturePosY = 0;
+
+	// Use half the available size just in case a character straddles a boundary.
+	const float textureMaxPosX = !useTextureWindow ? 1.0f : atlasWidth / 256.0f;
+	const float textureMaxPosY = !useTextureWindow ? 1.0f : atlasHeight / 256.0f;
+	// These are the actual scale used.
+	const float textureWindowW = !useTextureWindow ? atlasWidth : 512.0f;
+	const float textureWindowH = !useTextureWindow ? atlasHeight : 512.0f;
+	const float textureScaleX = !useTextureWindow ? 1.0f : atlasWidth / 512.0f;
+	const float textureScaleY = !useTextureWindow ? 1.0f : atlasWidth / 512.0f;
+
+	if (dlPtr) {
 		float scale = char_lines_metrics.scale;
+
+		if (useTextureWindow) {
+			WriteCmd(GE_CMD_TEXWRAP, 0);
+			WriteCmd(GE_CMD_TEXSIZE0, 9 | (9 << 8));
+		}
+
 		BeginVertexData();
-		for (auto i = char_lines.begin(); i != char_lines.end(); ++i)
-		{
-			for (auto j = i->begin(); j != i->end(); ++j)
-			{
+		for (auto i = char_lines.begin(); i != char_lines.end(); ++i) {
+			for (auto j = i->begin(); j != i->end(); ++j) {
+				const AtlasChar &c = *j->c;
+
+				int wantedPosX = (int)floorf(c.sx * textureMaxPosX);
+				int wantedPosY = (int)floorf(c.sy * textureMaxPosY);
+				if (useTextureWindow && (wantedPosX != texturePosX || wantedPosY != texturePosY)) {
+					EndVertexDataAndDraw(GE_PRIM_RECTANGLES);
+
+					uint32_t offset = atlasWidth * wantedPosY * 256 + wantedPosX * 256;
+					WriteCmd(GE_CMD_TEXADDR0, (atlasPtr & 0xFFFFF0) + offset / 2);
+					texturePosX = wantedPosX;
+					texturePosY = wantedPosY;
+
+					BeginVertexData();
+				}
+
+				float sx = (c.sx - texturePosX / textureMaxPosX) * textureScaleX;
+				float sy = (c.sy - texturePosY / textureMaxPosY) * textureScaleY;
+				float ex = (c.ex - texturePosX / textureMaxPosX) * textureScaleX;
+				float ey = (c.ey - texturePosY / textureMaxPosY) * textureScaleY;
+
 				float cx1 = j->x;
 				float cy1 = j->y;
-				const AtlasChar &c = *j->c;
 				float cx2 = cx1 + c.pw * scale;
 				float cy2 = cy1 + c.ph * scale;
-				Vertex(cx1, cy1, c.sx, c.sy, atlasWidth, atlasHeight, color);
-				Vertex(cx2, cy2, c.ex, c.ey, atlasWidth, atlasHeight, color);
+				Vertex(cx1, cy1, sx, sy, textureWindowW, textureWindowH, color);
+				Vertex(cx2, cy2, ex, ey, textureWindowW, textureWindowH, color);
 			}
 		}
 		EndVertexDataAndDraw(GE_PRIM_RECTANGLES);
 	}
 	PPGeResetCurrentText();
+	if (useTextureWindow) {
+		PPGeSetDefaultTexture();
+	}
 }
 
 // Return a value such that (1 << value) >= x
@@ -874,7 +917,7 @@ static PPGeTextDrawerImage PPGeGetTextImage(const char *text, const PPGeStyle &s
 		textDrawer->SetFontScale(style.scale, style.scale);
 		Bounds b(0, 0, maxWidth, 272.0f);
 		std::string cleaned = ReplaceAll(text, "\r", "");
-		textDrawer->DrawStringBitmapRect(bitmapData, im.entry, Draw::DataFormat::R8_UNORM, cleaned.c_str(), b, tdalign);
+		textDrawer->DrawStringBitmapRect(bitmapData, im.entry, Draw::DataFormat::R8_UNORM, cleaned.c_str(), b, tdalign, false);
 
 		int bufwBytes = ((im.entry.bmWidth + 31) / 32) * 16;
 		u32 sz = bufwBytes * (im.entry.bmHeight + 1);
@@ -886,7 +929,7 @@ static PPGeTextDrawerImage PPGeGetTextImage(const char *text, const PPGeStyle &s
 
 		if (im.ptr) {
 			int wBytes = (im.entry.bmWidth + 1) / 2;
-			u8 *ramPtr = (u8 *)Memory::GetPointer(im.ptr);
+			u8 *ramPtr = Memory::GetPointerWriteRange(im.ptr, sz);
 			for (int y = 0; y < im.entry.bmHeight; ++y) {
 				for (int x = 0; x < wBytes; ++x) {
 					uint8_t c1 = bitmapData[y * im.entry.bmWidth + x * 2];
@@ -908,7 +951,7 @@ static PPGeTextDrawerImage PPGeGetTextImage(const char *text, const PPGeStyle &s
 	return im;
 }
 
-static void PPGeDrawTextImage(PPGeTextDrawerImage im, float x, float y, const PPGeStyle &style) {
+static void PPGeDrawTextImage(const PPGeTextDrawerImage &im, float x, float y, const PPGeStyle &style) {
 	if (!im.ptr) {
 		return;
 	}
@@ -1015,10 +1058,7 @@ static void PPGeDecimateTextImages(int age) {
 	}
 }
 
-void PPGeDrawText(const char *text, float x, float y, const PPGeStyle &style) {
-	if (!text) {
-		return;
-	}
+void PPGeDrawText(std::string_view text, float x, float y, const PPGeStyle &style) {
 	std::string str = PPGeSanitizeText(text);
 	if (str.empty()) {
 		return;
@@ -1042,7 +1082,7 @@ void PPGeDrawText(const char *text, float x, float y, const PPGeStyle &style) {
 	PPGeDrawCurrentText(style.color);
 }
 
-static std::string StripTrailingWhite(const std::string &s) {
+static std::string_view StripTrailingWhite(std::string_view s) {
 	size_t lastChar = s.find_last_not_of(" \t\r\n");
 	if (lastChar != s.npos) {
 		return s.substr(0, lastChar + 1);
@@ -1050,8 +1090,8 @@ static std::string StripTrailingWhite(const std::string &s) {
 	return s;
 }
 
-static std::string CropLinesToCount(const std::string &s, int numLines) {
-	std::vector<std::string> lines;
+static std::string_view CropLinesToCount(std::string_view s, int numLines) {
+	std::vector<std::string_view> lines;
 	SplitString(s, '\n', lines);
 	if ((int)lines.size() <= numLines) {
 		return s;
@@ -1059,13 +1099,13 @@ static std::string CropLinesToCount(const std::string &s, int numLines) {
 
 	size_t len = 0;
 	for (int i = 0; i < numLines; ++i) {
-		len += lines[i].length() + 1;
+		len += lines[i].size() + 1;
 	}
 
 	return s.substr(0, len);
 }
 
-void PPGeDrawTextWrapped(const char *text, float x, float y, float wrapWidth, float wrapHeight, const PPGeStyle &style) {
+void PPGeDrawTextWrapped(std::string_view text, float x, float y, float wrapWidth, float wrapHeight, const PPGeStyle &style) {
 	std::string s = PPGeSanitizeText(text);
 	if (wrapHeight != 0.0f) {
 		s = StripTrailingWhite(s);
@@ -1082,15 +1122,15 @@ void PPGeDrawTextWrapped(const char *text, float x, float y, float wrapWidth, fl
 		Bounds b(0, 0, wrapWidth <= 0 ? 480.0f - x : wrapWidth, wrapHeight);
 		int tdalign = 0;
 		textDrawer->SetFontScale(style.scale, style.scale);
-		textDrawer->MeasureStringRect(s2.c_str(), s2.size(), b, &actualWidth, &actualHeight, tdalign | FLAG_WRAP_TEXT);
+		textDrawer->MeasureStringRect(s2, b, &actualWidth, &actualHeight, tdalign | FLAG_WRAP_TEXT);
 
 		// Check if we need to scale the text down to fit better.
 		PPGeStyle adjustedStyle = style;
 		if (wrapHeight != 0.0f && actualHeight > wrapHeight) {
 			// Cheap way to get the line height.
 			float oneLine, twoLines;
-			textDrawer->MeasureString("|", 1, &actualWidth, &oneLine);
-			textDrawer->MeasureStringRect("|\n|", 3, Bounds(0, 0, 480, 272), &actualWidth, &twoLines);
+			textDrawer->MeasureString("|", &actualWidth, &oneLine);
+			textDrawer->MeasureStringRect("|\n|", Bounds(0, 0, 480, 272), &actualWidth, &twoLines);
 
 			float lineHeight = twoLines - oneLine;
 			if (actualHeight > wrapHeight * maxScaleDown) {
@@ -1098,7 +1138,8 @@ void PPGeDrawTextWrapped(const char *text, float x, float y, float wrapWidth, fl
 				actualHeight = (maxLines + 1) * lineHeight;
 				// Add an ellipsis if it's just too long to be readable.
 				// On a PSP, it does this without scaling it down.
-				s2 = StripTrailingWhite(CropLinesToCount(s2, (int)maxLines)) + "\n...";
+				s2 = StripTrailingWhite(CropLinesToCount(s2, (int)maxLines));
+				s2.append("\n...");
 			}
 
 			adjustedStyle.scale *= wrapHeight / actualHeight;
@@ -1113,7 +1154,7 @@ void PPGeDrawTextWrapped(const char *text, float x, float y, float wrapWidth, fl
 
 	int sx = style.hasShadow ? 1 : 0;
 	int sy = style.hasShadow ? 2 : 0;
-	PPGePrepareText(s.c_str(), x + sx, y + sy, style.align, style.scale, style.scale, PPGE_LINE_USE_ELLIPSIS | PPGE_LINE_WRAP_WORD, wrapWidth);
+	PPGePrepareText(s, x + sx, y + sy, style.align, style.scale, style.scale, PPGE_LINE_USE_ELLIPSIS | PPGE_LINE_WRAP_WORD, wrapWidth);
 
 	float scale = style.scale;
 	float lineHeightScale = style.scale;
@@ -1124,7 +1165,8 @@ void PPGeDrawTextWrapped(const char *text, float x, float y, float wrapWidth, fl
 			actualHeight = (maxLines + 1) * char_lines_metrics.lineHeight;
 			// Add an ellipsis if it's just too long to be readable.
 			// On a PSP, it does this without scaling it down.
-			s = StripTrailingWhite(CropLinesToCount(s, (int)maxLines)) + "\n...";
+			s = StripTrailingWhite(CropLinesToCount(s, (int)maxLines));
+			s.append("\n...");
 		}
 
 		// Measure the text again after scaling down.
@@ -1133,12 +1175,12 @@ void PPGeDrawTextWrapped(const char *text, float x, float y, float wrapWidth, fl
 		// Try to keep the font as large as possible, so reduce the line height some.
 		scale = reduced * 1.15f;
 		lineHeightScale = reduced;
-		PPGePrepareText(s.c_str(), x + sx, y + sy, style.align, scale, lineHeightScale, PPGE_LINE_USE_ELLIPSIS | PPGE_LINE_WRAP_WORD, wrapWidth);
+		PPGePrepareText(s, x + sx, y + sy, style.align, scale, lineHeightScale, PPGE_LINE_USE_ELLIPSIS | PPGE_LINE_WRAP_WORD, wrapWidth);
 	}
 	if (style.hasShadow) {
 		// This doesn't have the nicer shadow because it's so many verts.
 		PPGeDrawCurrentText(style.shadowColor);
-		PPGePrepareText(s.c_str(), x, y, style.align, scale, lineHeightScale, PPGE_LINE_USE_ELLIPSIS | PPGE_LINE_WRAP_WORD, wrapWidth);
+		PPGePrepareText(s, x, y, style.align, scale, lineHeightScale, PPGE_LINE_USE_ELLIPSIS | PPGE_LINE_WRAP_WORD, wrapWidth);
 	}
 	PPGeDrawCurrentText(style.color);
 }
@@ -1304,7 +1346,7 @@ void PPGeDisableTexture()
 
 std::vector<PPGeImage *> PPGeImage::loadedTextures_;
 
-PPGeImage::PPGeImage(const std::string &pspFilename)
+PPGeImage::PPGeImage(std::string_view pspFilename)
 	: filename_(pspFilename) {
 }
 
@@ -1327,7 +1369,7 @@ bool PPGeImage::Load() {
 	unsigned char *textureData;
 	int success;
 	if (filename_.empty()) {
-		success = pngLoadPtr(Memory::GetPointer(png_), size_, &width_, &height_, &textureData);
+		success = pngLoadPtr(Memory::GetPointerRange(png_, (u32)size_), size_, &width_, &height_, &textureData);
 	} else {
 		std::vector<u8> pngData;
 		if (pspFileSystem.ReadEntireFile(filename_, pngData) < 0) {

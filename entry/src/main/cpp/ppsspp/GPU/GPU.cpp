@@ -53,8 +53,12 @@ static void SetGPU(T *obj) {
 #endif
 
 bool GPU_IsReady() {
+	return gpu != nullptr;
+}
+
+bool GPU_IsStarted() {
 	if (gpu)
-		return gpu->IsReady();
+		return gpu->IsStarted();
 	return false;
 }
 
@@ -106,7 +110,10 @@ bool GPU_Init(GraphicsContext *ctx, Draw::DrawContext *draw) {
 #endif
 	}
 
-	return gpu != NULL;
+	if (gpu && !gpu->IsStarted())
+		SetGPU<SoftGPU>(nullptr);
+
+	return gpu != nullptr;
 #endif
 }
 #ifdef USE_CRT_DBG
@@ -117,13 +124,10 @@ void GPU_Shutdown() {
 	// Reduce the risk for weird races with the Windows GE debugger.
 	gpuDebug = nullptr;
 
-	// Wait for IsReady, since it might be running on a thread.
-	if (gpu) {
-		gpu->CancelReady();
-		while (!gpu->IsReady()) {
-			sleep_ms(10);
-		}
-	}
 	delete gpu;
 	gpu = nullptr;
+}
+
+const char *RasterChannelToString(RasterChannel channel) {
+	return channel == RASTER_COLOR ? "COLOR" : "DEPTH";
 }
