@@ -6,6 +6,7 @@
 #include <direct.h>
 #if PPSSPP_PLATFORM(UWP)
 #include <fileapifromapp.h>
+#include <UWP/UWPHelpers/StorageManager.h>
 #endif
 #else
 #include <strings.h>
@@ -124,7 +125,7 @@ bool GetModifTime(const Path &filename, tm & return_time) {
 	FileInfo info;
 	if (GetFileInfo(filename, &info)) {
 		time_t t = info.mtime;
-		//localtime_r((time_t*)&t, &return_time);
+		localtime_r((time_t*)&t, &return_time);
 		return true;
 	} else {
 		return false;
@@ -183,7 +184,7 @@ bool GetFilesInDir(const Path &directory, std::vector<FileInfo> *files, const ch
 		std::string tmp;
 		while (*filter) {
 			if (*filter == ':') {
-				filters.insert(std::move(tmp));
+				filters.insert(tmp);
 				tmp.clear();
 			} else {
 				tmp.push_back(*filter);
@@ -191,7 +192,7 @@ bool GetFilesInDir(const Path &directory, std::vector<FileInfo> *files, const ch
 			filter++;
 		}
 		if (!tmp.empty())
-			filters.insert(std::move(tmp));
+			filters.insert(tmp);
 	}
 
 #if PPSSPP_PLATFORM(WINDOWS)
@@ -214,55 +215,64 @@ bool GetFilesInDir(const Path &directory, std::vector<FileInfo> *files, const ch
 	}
 	// Find the first file in the directory.
 	WIN32_FIND_DATA ffd;
+	std::wstring wpath = directory.ToWString();
+	wpath += L"\\*";
 #if PPSSPP_PLATFORM(UWP)
-	HANDLE hFind = FindFirstFileExFromAppW((directory.ToWString() + L"\\*").c_str(), FindExInfoStandard, &ffd, FindExSearchNameMatch, NULL, 0);
+	HANDLE hFind = FindFirstFileExFromAppW(wpath.c_str(), FindExInfoStandard, &ffd, FindExSearchNameMatch, NULL, 0);
 #else
-	// HANDLE hFind = FindFirstFileEx((directory.ToWString() + L"\\*").c_str(), FindExInfoStandard, &ffd, FindExSearchNameMatch, NULL, 0);
+	HANDLE hFind = FindFirstFileEx(wpath.c_str(), FindExInfoStandard, &ffd, FindExSearchNameMatch, NULL, 0);
 #endif
-	// if (hFind == INVALID_HANDLE_VALUE) {
-	// 	return false;
-	// }
-	// do {
-		// const std::string virtualName = ConvertWStringToUTF8(ffd.cFileName);
-		// // check for "." and ".."
-		// if (!(flags & GETFILES_GET_NAVIGATION_ENTRIES) && (virtualName == "." || virtualName == ".."))
-		// 	continue;
-		// // Remove dotfiles (optional with flag.)
-		// if (!(flags & GETFILES_GETHIDDEN)) {
-		// 	if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0)
-		// 		continue;
-		// }
+	if (hFind == INVALID_HANDLE_VALUE) {
+#if PPSSPP_PLATFORM(UWP)
+		// This step just to avoid empty results by adding fake folders
+		// it will help also to navigate back between selected folder
+		// we must ignore this function for any request other than UI navigation
+		if (GetFakeFolders(directory, files, filter, filters))
+			return true;
+#endif
+		return false;
+	}
+	do {
+		const std::string virtualName = ConvertWStringToUTF8(ffd.cFileName);
+		// check for "." and ".."
+		if (!(flags & GETFILES_GET_NAVIGATION_ENTRIES) && (virtualName == "." || virtualName == ".."))
+			continue;
+		// Remove dotfiles (optional with flag.)
+		if (!(flags & GETFILES_GETHIDDEN)) {
+			if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0)
+				continue;
+		}
 
-	// 	FileInfo info;
-	// 	info.name = virtualName;
-	// 	info.fullName = directory / virtualName;
-	// 	info.exists = true;
-	// 	info.size = ((uint64_t)ffd.nFileSizeHigh << 32) | ffd.nFileSizeLow;
-	// 	info.isDirectory = (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-	// 	info.isWritable = (ffd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) == 0;
-	// 	info.atime = FiletimeToStatTime(ffd.ftLastAccessTime);
-	// 	info.mtime = FiletimeToStatTime(ffd.ftLastWriteTime);
-	// 	info.ctime = FiletimeToStatTime(ffd.ftCreationTime);
-	// 	if (ffd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) {
-	// 		info.access = 0444;  // Read
-	// 	} else {
-	// 		info.access = 0666;  // Read/Write
-	// 	}
-	// 	if (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-	// 		info.access |= 0111;  // Execute
-	// 	}
-	// 	if (!info.isDirectory) {
-	// 		std::string ext = info.fullName.GetFileExtension();
-	// 		if (!ext.empty()) {
-	// 			ext = ext.substr(1);  // Remove the dot.
-	// 			if (filter && filters.find(ext) == filters.end()) {
-	// 				continue;
-	// 			}
-	// 		}
-	// 	}
-	// 	files->push_back(info);
-	// } while (FindNextFile(hFind, &ffd) != 0);
-	// FindClose(hFind);
+		FileInfo info;
+		info.name = virtualName;
+		info.fullName = directory / virtualName;
+		info.exists = true;
+		info.size = ((uint64_t)ffd.nFileSizeHigh << 32) | ffd.nFileSizeLow;
+		info.isDirectory = (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+		info.isWritable = (ffd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) == 0;
+		info.atime = FiletimeToStatTime(ffd.ftLastAccessTime);
+		info.mtime = FiletimeToStatTime(ffd.ftLastWriteTime);
+		info.ctime = FiletimeToStatTime(ffd.ftCreationTime);
+		if (ffd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) {
+			info.access = 0444;  // Read
+		} else {
+			info.access = 0666;  // Read/Write
+		}
+		if (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+			info.access |= 0111;  // Execute
+		}
+		if (!info.isDirectory) {
+			std::string ext = info.fullName.GetFileExtension();
+			if (!ext.empty()) {
+				ext = ext.substr(1);  // Remove the dot.
+				if (filter && filters.find(ext) == filters.end()) {
+					continue;
+				}
+			}
+		}
+		files->push_back(info);
+	} while (FindNextFile(hFind, &ffd) != 0);
+	FindClose(hFind);
 #else
 	struct dirent *result = NULL;
 	DIR *dirp = opendir(directory.c_str());
@@ -326,20 +336,20 @@ std::vector<std::string> GetWindowsDrives()
 #else
 	const DWORD buffsize = GetLogicalDriveStrings(0, NULL);
 	std::vector<wchar_t> buff(buffsize);
-	// if (GetLogicalDriveStrings(buffsize, buff.data()) == buffsize - 1)
-	// {
-	// 	auto drive = buff.data();
-	// 	while (*drive)
-	// 	{
-	// 		std::string str(ConvertWStringToUTF8(drive));
-	// 		str.pop_back();	// we don't want the final backslash
-	// 		str += "/";
-	// 		drives.push_back(str);
+	if (GetLogicalDriveStrings(buffsize, buff.data()) == buffsize - 1)
+	{
+		auto drive = buff.data();
+		while (*drive)
+		{
+			std::string str(ConvertWStringToUTF8(drive));
+			str.pop_back();	// we don't want the final backslash
+			str += "/";
+			drives.push_back(str);
 
-	// 		// advance to next drive
-	// 		while (*drive++) {}
-	// 	}
-	// }
+			// advance to next drive
+			while (*drive++) {}
+		}
+	}
 	return drives;
 #endif  // PPSSPP_PLATFORM(UWP)
 }
