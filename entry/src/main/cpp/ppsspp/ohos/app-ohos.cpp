@@ -241,37 +241,28 @@ std::vector<std::string> System_GetPropertyStringVec(SystemProperty prop) {
 	}
 }
 
-int System_GetPropertyInt(SystemProperty prop) {
-	switch (prop) {
-	case SYSPROP_SYSTEMVERSION:
-		return androidVersion;
-	case SYSPROP_DEVICE_TYPE:
-		return deviceType;
-	case SYSPROP_DISPLAY_XRES:
-		return display_xres;
-	case SYSPROP_DISPLAY_YRES:
-		return display_yres;
-	case SYSPROP_AUDIO_SAMPLE_RATE:
-		return sampleRate;
-	case SYSPROP_AUDIO_FRAMES_PER_BUFFER:
-		return framesPerBuffer;
-	case SYSPROP_AUDIO_OPTIMAL_SAMPLE_RATE:
-		return optimalSampleRate;
-	case SYSPROP_AUDIO_OPTIMAL_FRAMES_PER_BUFFER:
-		return optimalFramesPerBuffer;
-	default:
-		return -1;
-	}
+int64_t System_GetPropertyInt(SystemProperty prop) {
+    switch (prop) {
+    case SYSPROP_SYSTEMVERSION:
+        return androidVersion;
+    case SYSPROP_DEVICE_TYPE:
+        return deviceType;
+    case SYSPROP_DISPLAY_XRES:
+        return display_xres;
+    case SYSPROP_DISPLAY_YRES:
+        return display_yres;
+    case SYSPROP_AUDIO_SAMPLE_RATE:
+        return sampleRate;
+    case SYSPROP_AUDIO_FRAMES_PER_BUFFER:
+        return framesPerBuffer;
+    case SYSPROP_AUDIO_OPTIMAL_SAMPLE_RATE:
+        return optimalSampleRate;
+    case SYSPROP_AUDIO_OPTIMAL_FRAMES_PER_BUFFER:
+        return optimalFramesPerBuffer;
+    default:
+        return -1;
+    }
 }
-
-
-
-
-
-
-
-
-
 
 
 // Easy way for the Java side to ask the C++ side for configuration options, such as
@@ -457,7 +448,7 @@ std::vector<std::string> System_GetCameraDeviceList() {
 napi_value Native_Init(napi_env env, napi_callback_info info)
 {
     Path apkPath("/data/storage/el2/base/haps/entry/");
-    g_VFS.Register("", ZipFileReader::Create(apkPath, "assets/"));
+ 
     
     std::string user_data_path = "/data/storage/el2/base/haps/entry/files";
     std::string externalStorageDir = "";
@@ -542,10 +533,7 @@ bool OpenGL_displayInit(void * window){
             return false;
         }
 
-        graphicsContext->GetDrawContext()->SetErrorCallback([](const char *shortDesc, const char *details, void *userdata) {
-            g_OSD.Show(OSDType::MESSAGE_ERROR, details, 5.0);
-        }, nullptr);
-
+     
         EmuThreadStart();
 
         graphicsContext->ThreadStart();
@@ -558,9 +546,7 @@ bool OpenGL_displayInit(void * window){
             return false;
         }
 
-        graphicsContext->GetDrawContext()->SetErrorCallback([](const char *shortDesc, const char *details, void *userdata) {
-            g_OSD.Show(OSDType::MESSAGE_ERROR, details, 5.0);
-        }, nullptr);
+       
 
         graphicsContext->ThreadStart();
         renderer_inited = true;
@@ -569,4 +555,206 @@ bool OpenGL_displayInit(void * window){
     System_PostUIMessage(UIMessage::RECREATE_VIEWS);
     
     return true;
+}
+
+void System_LaunchUrl(LaunchUrlType urlType, const char *url) {
+    switch (urlType) {
+    case LaunchUrlType::BROWSER_URL:
+        PushCommand("launchBrowser", url);
+        break;
+    case LaunchUrlType::MARKET_URL:
+        PushCommand("launchMarket", url);
+        break;
+    case LaunchUrlType::EMAIL_ADDRESS:
+        PushCommand("launchEmail", url);
+        break;
+    }
+}
+
+// Android implementation of callbacks to the Java part of the app
+void System_Toast(std::string_view text) { PushCommand("toast", std::string(text)); }
+
+
+bool System_MakeRequest(SystemRequestType type, int requestId, const std::string &param1, const std::string &param2,
+                        int64_t param3, int64_t param4) {
+    switch (type) {
+    case SystemRequestType::EXIT_APP:
+        PushCommand("finish", "");
+        return true;
+    case SystemRequestType::RESTART_APP:
+        PushCommand("graphics_restart", param1);
+        return true;
+    case SystemRequestType::RECREATE_ACTIVITY:
+        PushCommand("recreate", param1);
+        return true;
+    case SystemRequestType::INPUT_TEXT_MODAL: {
+        std::string serialized = StringFromFormat("%d:@:%s:@:%s", requestId, param1.c_str(), param2.c_str());
+        PushCommand("inputbox", serialized.c_str());
+        return true;
+    }
+    case SystemRequestType::BROWSE_FOR_IMAGE:
+        PushCommand("browse_image", StringFromFormat("%d", requestId));
+        return true;
+    case SystemRequestType::BROWSE_FOR_FILE: {
+//         BrowseFileType fileType = (BrowseFileType)param3;
+//         std::string params = StringFromFormat("%d", requestId);
+//         switch (fileType) {
+//         case BrowseFileType::SOUND_EFFECT:
+//             PushCommand("browse_file_audio", params);
+//             break;
+//         case BrowseFileType::ZIP:
+//             PushCommand("browse_file_zip", params);
+//             break;
+//         default:
+//             PushCommand("browse_file", params);
+//             break;
+//         }
+//         return true;
+    }
+    case SystemRequestType::BROWSE_FOR_FOLDER:
+        PushCommand("browse_folder", StringFromFormat("%d", requestId));
+        return true;
+
+    case SystemRequestType::CAMERA_COMMAND:
+        PushCommand("camera_command", param1);
+        return true;
+    case SystemRequestType::GPS_COMMAND:
+        PushCommand("gps_command", param1);
+        return true;
+    case SystemRequestType::INFRARED_COMMAND:
+        PushCommand("infrared_command", param1);
+        return true;
+    case SystemRequestType::MICROPHONE_COMMAND:
+        PushCommand("microphone_command", param1);
+        return true;
+    case SystemRequestType::SHARE_TEXT:
+        PushCommand("share_text", param1);
+        return true;
+    case SystemRequestType::SET_KEEP_SCREEN_BRIGHT:
+        PushCommand("set_keep_screen_bright", param3 ? "on" : "off");
+        return true;
+    case SystemRequestType::SHOW_FILE_IN_FOLDER:
+        PushCommand("show_folder", param1);
+        return true;
+    default:
+        return false;
+    }
+}
+
+void System_Notify(SystemNotification notification) {
+    switch (notification) {
+    case SystemNotification::ROTATE_UPDATED:
+        PushCommand("rotate", "");
+        break;
+    case SystemNotification::FORCE_RECREATE_ACTIVITY:
+        PushCommand("recreate", "");
+        break;
+    case SystemNotification::IMMERSIVE_MODE_CHANGE:
+        PushCommand("immersive", "");
+        break;
+    case SystemNotification::SUSTAINED_PERF_CHANGE:
+        PushCommand("sustainedPerfMode", "");
+        break;
+    case SystemNotification::TEST_JAVA_EXCEPTION:
+        PushCommand("testException", "This is a test exception");
+        break;
+    default:
+        break;
+    }
+}
+
+
+float System_GetPropertyFloat(SystemProperty prop) {
+    switch (prop) {
+//     case SYSPROP_DISPLAY_REFRESH_RATE:
+//         return g_display.display_hz;
+    case SYSPROP_DISPLAY_SAFE_INSET_LEFT:
+        return g_safeInsetLeft;
+    case SYSPROP_DISPLAY_SAFE_INSET_RIGHT:
+        return g_safeInsetRight;
+    case SYSPROP_DISPLAY_SAFE_INSET_TOP:
+        return g_safeInsetTop;
+    case SYSPROP_DISPLAY_SAFE_INSET_BOTTOM:
+        return g_safeInsetBottom;
+    default:
+        return -1;
+    }
+}
+
+bool System_GetPropertyBool(SystemProperty prop) {
+    switch (prop) {
+    case SYSPROP_SUPPORTS_PERMISSIONS:
+        if (androidVersion < 23) {
+            // 6.0 Marshmallow introduced run time permissions.
+            return false;
+        } else {
+            // It gets a bit complicated here. If scoped storage enforcement is on,
+            // we also don't need to request permissions. We'll have the access we request
+            // on a per-folder basis.
+            return !System_GetPropertyBool(SYSPROP_ANDROID_SCOPED_STORAGE);
+        }
+    case SYSPROP_SUPPORTS_SUSTAINED_PERF_MODE:
+        return sustainedPerfSupported; // 7.0 introduced sustained performance mode as an optional feature.
+    case SYSPROP_HAS_TEXT_INPUT_DIALOG:
+        return true;
+    case SYSPROP_HAS_OPEN_DIRECTORY:
+        return false; // We have this implemented but it may or may not work depending on if a file explorer is
+                      // installed.
+    case SYSPROP_HAS_ADDITIONAL_STORAGE:
+        return !g_additionalStorageDirs.empty();
+    case SYSPROP_HAS_BACK_BUTTON:
+        return true;
+    case SYSPROP_HAS_IMAGE_BROWSER:
+        return deviceType != DEVICE_TYPE_VR;
+    case SYSPROP_HAS_FILE_BROWSER:
+        // It's only really needed with scoped storage, but why not make it available
+        // as far back as possible - works just fine.
+        return (androidVersion >= 19) && (deviceType != DEVICE_TYPE_VR); // when ACTION_OPEN_DOCUMENT was added
+    case SYSPROP_HAS_FOLDER_BROWSER:
+        // Uses OPEN_DOCUMENT_TREE to let you select a folder.
+        // Doesn't actually mean it's usable though, in many early versions of Android
+        // this dialog is complete garbage and only lets you select subfolders of the Downloads folder.
+        return (androidVersion >= 21) && (deviceType != DEVICE_TYPE_VR); // when ACTION_OPEN_DOCUMENT_TREE was added
+    case SYSPROP_SUPPORTS_OPEN_FILE_IN_EDITOR:
+        return false; // Update if we add support in FileUtil.cpp: OpenFileInEditor
+    case SYSPROP_APP_GOLD:
+#ifdef GOLD
+        return true;
+#else
+        return false;
+#endif
+    case SYSPROP_CAN_JIT:
+        return true;
+    case SYSPROP_ANDROID_SCOPED_STORAGE:
+        // We turn this on for Android 30+ (11) now that when we target Android 11+.
+        // Along with adding:
+        //   android:preserveLegacyExternalStorage="true"
+        // To the already requested:
+        //   android:requestLegacyExternalStorage="true"
+        //
+        // This will cause Android 11+ to still behave like Android 10 until the app
+        // is manually uninstalled. We can detect this state with
+        // Android_IsExternalStoragePreservedLegacy(), but most of the app will just see
+        // that scoped storage enforcement is disabled in this case.
+//         if (androidVersion >= 30) {
+//             // Here we do a check to see if we ended up in the preserveLegacyExternalStorage path.
+//             // That won't last if the user uninstalls/reinstalls though, but would preserve the user
+//             // experience for simple upgrades so maybe let's support it.
+//             return !Android_IsExternalStoragePreservedLegacy();
+//         } else {
+//             return false;
+//         }
+    case SYSPROP_HAS_KEYBOARD:
+        return deviceType != DEVICE_TYPE_VR;
+    case SYSPROP_HAS_ACCELEROMETER:
+        return deviceType == DEVICE_TYPE_MOBILE;
+    case SYSPROP_CAN_CREATE_SHORTCUT:
+        return false; // We can't create shortcuts directly from game code, but we can from the Android UI.
+#ifndef HTTPS_NOT_AVAILABLE
+    case SYSPROP_SUPPORTS_HTTPS:
+        return !g_Config.bDisableHTTPS;
+#endif
+    default:
+        return false;
+    }
 }

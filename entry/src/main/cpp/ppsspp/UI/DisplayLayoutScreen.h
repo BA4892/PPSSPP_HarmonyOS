@@ -32,18 +32,19 @@ public:
 	void dialogFinished(const Screen *dialog, DialogResult result) override;
 	void onFinish(DialogResult reason) override;
 
-	void DrawBackground(UIContext &dc) override;
-
 	void resized() override {
 		RecreateViews();
 	}
+
+	bool wantBrightBackground() const override { return true; }
 
 	const char *tag() const override { return "DisplayLayout"; }
 	
 protected:
 	UI::EventReturn OnPostProcShaderChange(UI::EventParams &e);
 
-	void sendMessage(const char *message, const char *value) override;
+	void sendMessage(UIMessage message, const char *value) override;
+	void DrawBackground(UIContext &dc) override;
 
 private:
 	UI::ChoiceStrip *mode_ = nullptr;
@@ -52,9 +53,9 @@ private:
 	std::deque<bool> settingsVisible_;  // vector<bool> is an insane bitpacked specialization!
 };
 
-class PostProcScreen : public ListPopupScreen {
+class PostProcScreen : public UI::ListPopupScreen {
 public:
-	PostProcScreen(const std::string &title, int id, bool showStereoShaders) 
+	PostProcScreen(std::string_view title, int id, bool showStereoShaders)
 		: ListPopupScreen(title), id_(id), showStereoShaders_(showStereoShaders) { }
 
 	void CreateViews() override;

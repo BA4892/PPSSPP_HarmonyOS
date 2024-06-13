@@ -53,7 +53,7 @@ bool OHOSVulkanContext::InitAPI() {
 	Version gitVer(PPSSPP_GIT_VERSION);
 
 	std::string errorStr;
-	if (!VulkanLoad()) {
+	if (!VulkanLoad(&errorStr)) {
 		ERROR_LOG(G3D, "Failed to load Vulkan driver library: %s", errorStr.c_str());
 		state_ = GraphicsContextState::FAILED_INIT;
 		return false;

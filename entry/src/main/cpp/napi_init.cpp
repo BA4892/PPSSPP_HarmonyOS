@@ -1,19 +1,19 @@
 
-
 #include "manager/plugin_manager.h"
-#include "commons/common.h"
+#include "ppsspp/Common/GPU/Vulkan/VulkanLoader.h"
+#include "ppsspp/Common/GPU/Vulkan/VulkanContext.h"
 #include "napi/native_api.h"
-#include "hilog/log.h"
-#include "vulkan.h"
 
-static  HelloTriangleApplication app;
+
+// static  HelloTriangleApplication app;
 static napi_value Add(napi_env env, napi_callback_info info) {
-     app.nativeWindow = static_cast<OHNativeWindow*>(PluginRender::window);
-    try {
-        app.run();
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << std::endl;
-    }
+    
+//      app.nativeWindow = static_cast<OHNativeWindow*>(PluginRender::window);
+//     try {
+//         app.run();
+//     } catch (const std::exception &e) {
+//         std::cerr << e.what() << std::endl;
+//     }
 
     size_t requireArgc = 2;
     size_t argc = 2;
@@ -44,6 +44,8 @@ static napi_value Add(napi_env env, napi_callback_info info) {
 
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
+    std::string errorStr;
+    VulkanLoad(&errorStr);
     napi_property_descriptor desc[] = {{"add", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr}};
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
 

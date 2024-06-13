@@ -25,9 +25,9 @@
 #include "UI/MiscScreens.h"
 #include "UI/MainScreen.h"
 
-class RemoteISOScreen : public UIScreenWithBackground {
+class RemoteISOScreen : public UIDialogScreenWithGameBackground {
 public:
-	RemoteISOScreen();
+	RemoteISOScreen(const Path &filename);
 
 	const char *tag() const override { return "RemoteISO"; }
 
@@ -54,7 +54,7 @@ enum class ScanStatus {
 	LOADED,
 };
 
-class RemoteISOConnectScreen : public UIScreenWithBackground {
+class RemoteISOConnectScreen : public UIDialogScreenWithBackground {
 public:
 	RemoteISOConnectScreen();
 	~RemoteISOConnectScreen();
@@ -70,7 +70,7 @@ protected:
 	void ExecuteLoad();
 	bool FindServer(std::string &resultHost, int &resultPort);
 
-	UI::TextView *statusView_;
+	UI::TextView *statusView_ = nullptr;
 
 	ScanStatus status_ = ScanStatus::SCANNING;
 	std::string statusMessage_;
@@ -78,14 +78,15 @@ protected:
 	std::thread *scanThread_;
 	std::mutex statusLock_;
 	std::string host_;
-	int port_;
+	int port_ = -1;
 	std::string url_;
 	std::vector<Path> games_;
 };
 
 class RemoteISOBrowseScreen : public MainScreen {
 public:
-	RemoteISOBrowseScreen(const std::string &url, const std::vector<Path> &games);
+	RemoteISOBrowseScreen(const std::string &url, const std::vector<Path> &games)
+		: url_(url), games_(games) {}
 
 	const char *tag() const override { return "RemoteISOBrowse"; }
 
@@ -102,10 +103,7 @@ public:
 
 	const char *tag() const override { return "RemoteISOSettings"; }
 
-	UI::EventReturn OnClickRemoteISOSubdir(UI::EventParams &e);
-	UI::EventReturn OnClickRemoteServer(UI::EventParams &e);
 protected:
-
 	void update() override;
 	void CreateViews() override;
 
@@ -113,3 +111,6 @@ protected:
 
 	bool serverRunning_ = false;
 };
+
+std::string RemoteSubdir();
+std::string FormatRemoteISOUrl(const char *host, int port, const char *subdir);

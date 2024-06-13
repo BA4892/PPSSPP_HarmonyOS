@@ -14,6 +14,7 @@ if(DEFINED PACKAGE_FIND_FILE)
 endif()
 
 include_directories(${NATIVERENDER_ROOT_PATH}
+                    ${NATIVERENDER_ROOT_PATH}/ppsspp
                     ${NATIVERENDER_ROOT_PATH}/include)
 
 find_library(
@@ -76,5 +77,6 @@ add_library(entry SHARED
 target_link_libraries(entry PUBLIC libace_napi.z.so vulkan
                     libace_ndk.z.so
                     libnative_window.so
+                    ppsspp_jni
    ${EGL-lib} ${GLES-lib} ${hilog-lib} ${libace-lib} ${libnapi-lib} ${libuv-lib} libc++.a
 )

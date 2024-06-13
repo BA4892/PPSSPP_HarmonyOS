@@ -232,7 +232,7 @@ if(ANDROID OR OHOS)
 	set(USING_GLES2 ON)
 endif()
 
-if(ANDROID AND NOT LIBRETRO)
+if((ANDROID OR OHOS) AND NOT LIBRETRO)
 	set(CoreLibName ppsspp_jni)
 	set(CoreLinkType SHARED)
 else()
@@ -1295,11 +1295,12 @@ if(ANDROID)
 		android/jni/OpenSLContext.cpp
 		android/jni/OpenSLContext.h
 	)
- elseif(OHOS)
- message(ohos source)
+ elseif(OHOS AND NOT LIBRETRO)
+ message(1111 source)
  set(NativeAppSource
       ${NativeAppSource}
       ohos/app-ohos.cpp
+      ohos/TestRunner.cpp
       ohos/OHOSGraphicsContext.h
       ohos/OHOSOpenGLContext.cpp
       ohos/OHOSOpenGLContext.h
@@ -1509,7 +1510,6 @@ if(NOT LIBRETRO)
 endif()
 
 list(APPEND NativeAppSource
-	android/jni/TestRunner.cpp
 	UI/DiscordIntegration.cpp
 	UI/NativeApp.cpp
 	UI/BackgroundAudio.h
@@ -1583,6 +1583,8 @@ list(APPEND NativeAppSource
 )
 
 if(ANDROID)
+    list(APPEND NativeAppSource
+        android/jni/TestRunner.cpp)
 	if(ARM)
 		set(NativeAppSource ${NativeAppSource} android/jni/ArmEmitterTest.cpp)
 	elseif(ARM64)
@@ -1593,7 +1595,11 @@ if(ANDROID)
 		set(nativeExtra ${nativeExtra} ${NativeAppSource})
 	endif()
 endif()
-
+if(OHOS)
+    if (NOT LIBRETRO)
+        set(nativeExtra ${nativeExtra} ${NativeAppSource})
+    endif()
+endif()
 if (IOS)
         set(nativeExtra ${nativeExtra} ${NativeAppSource})
 endif()

@@ -41,7 +41,7 @@ using namespace UI;
 
 class RatingChoice : public LinearLayout {
 public:
-	RatingChoice(const char *captionKey, int *value, LayoutParams *layoutParams = 0);
+	RatingChoice(std::string_view captionKey, int *value, LayoutParams *layoutParams = 0);
 
 	RatingChoice *SetEnabledPtrs(bool *enabled);
 
@@ -54,7 +54,7 @@ protected:
 	virtual int TotalChoices() {
 		return 3;
 	}
-	void AddChoice(int i, const std::string &title);
+	void AddChoice(int i, std::string_view title);
 	StickyChoice *GetChoice(int i) {
 		return static_cast<StickyChoice *>(group_->GetViewByIndex(i));
 	}
@@ -67,11 +67,11 @@ private:
 	int *value_;
 };
 
-RatingChoice::RatingChoice(const char *captionKey, int *value, LayoutParams *layoutParams)
+RatingChoice::RatingChoice(std::string_view captionKey, int *value, LayoutParams *layoutParams)
 		: LinearLayout(ORIENT_VERTICAL, layoutParams), value_(value) {
 	SetSpacing(0.0f);
 
-	auto rp = GetI18NCategory("Reporting");
+	auto rp = GetI18NCategory(I18NCat::REPORTING);
 	group_ = new LinearLayout(ORIENT_HORIZONTAL);
 	Add(new TextView(rp->T(captionKey), FLAG_WRAP_TEXT, false))->SetShadow(true);
 	Add(group_);
@@ -103,13 +103,13 @@ RatingChoice *RatingChoice::SetEnabledPtrs(bool *ptr) {
 }
 
 void RatingChoice::SetupChoices() {
-	auto rp = GetI18NCategory("Reporting");
+	auto rp = GetI18NCategory(I18NCat::REPORTING);
 	AddChoice(0, rp->T("Bad"));
 	AddChoice(1, rp->T("OK"));
 	AddChoice(2, rp->T("Great"));
 }
 
-void RatingChoice::AddChoice(int i, const std::string &title) {
+void RatingChoice::AddChoice(int i, std::string_view title) {
 	auto c = group_->Add(new StickyChoice(title, ""));
 	c->OnClick.Handle(this, &RatingChoice::OnChoiceClick);
 }
@@ -151,7 +151,7 @@ CompatRatingChoice::CompatRatingChoice(const char *captionKey, int *value, Layou
 }
 
 void CompatRatingChoice::SetupChoices() {
-	auto rp = GetI18NCategory("Reporting");
+	auto rp = GetI18NCategory(I18NCat::REPORTING);
 	group_->Clear();
 	AddChoice(0, rp->T("Perfect"));
 	AddChoice(1, rp->T("Plays"));
@@ -166,26 +166,30 @@ ReportScreen::ReportScreen(const Path &gamePath)
 	ratingEnabled_ = enableReporting_;
 }
 
-void ReportScreen::postRender() {
-	// We do this after render because we need it to be within the frame (so the screenshot works).
-	// We could do it mid frame, but then we have to reapply viewport/scissor.
-	if (!tookScreenshot_) {
-		Path path = GetSysDirectory(DIRECTORY_SCREENSHOT);
-		if (!File::Exists(path)) {
-			File::CreateDir(path);
-		}
-		screenshotFilename_ = path / ".reporting.jpg";
-		if (TakeGameScreenshot(screenshotFilename_, ScreenshotFormat::JPG, SCREENSHOT_DISPLAY, nullptr, nullptr, 4)) {
-			// Redo the views already, now with a screenshot included.
-			RecreateViews();
-		} else {
-			// Good news (?), the views are good as-is without a screenshot.
-			screenshotFilename_.clear();
-		}
-		tookScreenshot_ = true;
-	}
+ScreenRenderFlags ReportScreen::render(ScreenRenderMode mode) {
+	ScreenRenderFlags flags = UIScreen::render(mode);
 
-	UIDialogScreenWithGameBackground::postRender();
+	if (mode & ScreenRenderMode::TOP) {
+
+		// We do this after render because we need it to be within the frame (so the screenshot works).
+		// We could do it mid frame, but then we have to reapply viewport/scissor.
+		if (!tookScreenshot_) {
+			Path path = GetSysDirectory(DIRECTORY_SCREENSHOT);
+			if (!File::Exists(path)) {
+				File::CreateDir(path);
+			}
+			screenshotFilename_ = path / ".reporting.jpg";
+			if (TakeGameScreenshot(screenManager()->getDrawContext(), screenshotFilename_, ScreenshotFormat::JPG, SCREENSHOT_DISPLAY, nullptr, nullptr, 4)) {
+				// Redo the views already, now with a screenshot included.
+				RecreateViews();
+			} else {
+				// Good news (?), the views are good as-is without a screenshot.
+				screenshotFilename_.clear();
+			}
+			tookScreenshot_ = true;
+		}
+	}
+	return flags;
 }
 
 void ReportScreen::update() {
@@ -247,13 +251,12 @@ EventReturn ReportScreen::HandleReportingChange(EventParams &e) {
 }
 
 void ReportScreen::CreateViews() {
-	auto rp = GetI18NCategory("Reporting");
-	auto di = GetI18NCategory("Dialog");
-	auto sy = GetI18NCategory("System");
+	auto rp = GetI18NCategory(I18NCat::REPORTING);
+	auto di = GetI18NCategory(I18NCat::DIALOG);
 
 	Margins actionMenuMargins(0, 20, 15, 0);
 	Margins contentMargins(0, 20, 5, 5);
-	float leftColumnWidth = dp_xres - actionMenuMargins.horiz() - contentMargins.horiz() - 300.0f;
+	float leftColumnWidth = g_display.dp_xres - actionMenuMargins.horiz() - contentMargins.horiz() - 300.0f;
 	ViewGroup *leftColumn = new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(WRAP_CONTENT, FILL_PARENT, 0.4f, contentMargins));
 	LinearLayout *leftColumnItems = new LinearLayout(ORIENT_VERTICAL, new LayoutParams(WRAP_CONTENT, FILL_PARENT));
 	ViewGroup *rightColumn = new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(300, FILL_PARENT, actionMenuMargins));
@@ -261,6 +264,7 @@ void ReportScreen::CreateViews() {
 
 	leftColumnItems->Add(new TextView(rp->T("FeedbackDesc", "How's the emulation?  Let us and the community know!"), FLAG_WRAP_TEXT, false, new LinearLayoutParams(Margins(12, 5, 0, 5))))->SetShadow(true);
 	if (!Reporting::IsEnabled()) {
+		auto sy = GetI18NCategory(I18NCat::SYSTEM);
 		reportingNotice_ = leftColumnItems->Add(new TextView(rp->T("FeedbackDisabled", "Compatibility server reports must be enabled."), FLAG_WRAP_TEXT, false, new LinearLayoutParams(Margins(12, 5, 0, 5))));
 		reportingNotice_->SetShadow(true);
 		reportingNotice_->SetTextColor(0xFF3030FF);
@@ -333,12 +337,12 @@ void ReportScreen::UpdateSubmit() {
 }
 
 void ReportScreen::UpdateCRCInfo() {
-	auto rp = GetI18NCategory("Reporting");
+	auto rp = GetI18NCategory(I18NCat::REPORTING);
 	std::string updated;
 
 	if (Reporting::HasCRC(gamePath_)) {
 		std::string crc = StringFromFormat("%08X", Reporting::RetrieveCRC(gamePath_));
-		updated = ReplaceAll(rp->T("FeedbackCRCValue", "Disc CRC: %1"), "%1", crc);
+		updated = ApplySafeSubstitutions(rp->T("FeedbackCRCValue", "Disc CRC: %1"), crc);
 	} else if (showCRC_) {
 		updated = rp->T("FeedbackCRCCalculating", "Disc CRC: Calculating...");
 	}
@@ -351,8 +355,8 @@ void ReportScreen::UpdateCRCInfo() {
 }
 
 void ReportScreen::UpdateOverallDescription() {
-	auto rp = GetI18NCategory("Reporting");
-	const char *desc;
+	auto rp = GetI18NCategory(I18NCat::REPORTING);
+	std::string_view desc;
 	uint32_t c = 0xFFFFFFFF;
 	switch (overall_) {
 	case ReportingOverallScore::PERFECT: desc = rp->T("Perfect Description", "Flawless emulation for the entire game - great!"); break;
@@ -392,7 +396,7 @@ EventReturn ReportScreen::HandleSubmit(EventParams &e) {
 
 EventReturn ReportScreen::HandleBrowser(EventParams &e) {
 	const std::string url = "https://" + Reporting::ServerHost() + "/";
-	LaunchBrowser(url.c_str());
+	System_LaunchUrl(LaunchUrlType::BROWSER_URL, url.c_str());
 	return EVENT_DONE;
 }
 
@@ -407,8 +411,8 @@ ReportFinishScreen::ReportFinishScreen(const Path &gamePath, ReportingOverallSco
 }
 
 void ReportFinishScreen::CreateViews() {
-	auto rp = GetI18NCategory("Reporting");
-	auto di = GetI18NCategory("Dialog");
+	auto rp = GetI18NCategory(I18NCat::REPORTING);
+	auto di = GetI18NCategory(I18NCat::DIALOG);
 
 	Margins actionMenuMargins(0, 20, 15, 0);
 	Margins contentMargins(0, 20, 5, 5);
@@ -442,7 +446,7 @@ void ReportFinishScreen::CreateViews() {
 }
 
 void ReportFinishScreen::update() {
-	auto rp = GetI18NCategory("Reporting");
+	auto rp = GetI18NCategory(I18NCat::REPORTING);
 
 	if (!setStatus_) {
 		Reporting::ReportStatus status = Reporting::GetStatus();
@@ -468,7 +472,7 @@ void ReportFinishScreen::update() {
 }
 
 void ReportFinishScreen::ShowSuggestions() {
-	auto rp = GetI18NCategory("Reporting");
+	auto rp = GetI18NCategory(I18NCat::REPORTING);
 
 	auto suggestions = Reporting::CompatibilitySuggestions();
 	if (score_ == ReportingOverallScore::PERFECT || score_ == ReportingOverallScore::PLAYABLE) {
@@ -481,8 +485,8 @@ void ReportFinishScreen::ShowSuggestions() {
 		resultItems_->Clear();
 		bool shownConfig = false;
 		bool valid = false;
-		for (auto item : suggestions) {
-			const char *suggestion = nullptr;
+		for (const auto &item : suggestions) {
+			std::string_view suggestion = "";
 			if (item == "Upgrade") {
 				suggestion = rp->T("SuggestionUpgrade", "Upgrade to a newer PPSSPP build");
 			} else if (item == "Downgrade") {
@@ -500,21 +504,21 @@ void ReportFinishScreen::ShowSuggestions() {
 				// Ignore unknown configs, hopefully we recognized "Upgrade" at least.
 			}
 
-			if (suggestion) {
+			if (!suggestion.empty()) {
 				valid = true;
-				resultItems_->Add(new TextView(std::string(" - ") + suggestion, FLAG_WRAP_TEXT, false))->SetShadow(true);
+				resultItems_->Add(new TextView(std::string(" - ") + std::string(suggestion), FLAG_WRAP_TEXT, false))->SetShadow(true);
 			}
 		}
 
 		if (!valid) {
 			// No actual valid versions.  Let's just say upgrade and hope the server's not broken.
-			resultItems_->Add(new TextView(std::string(" - ") + rp->T("SuggestionUpgrade", "Upgrade to a newer PPSSPP build"), FLAG_WRAP_TEXT, false))->SetShadow(true);
+			resultItems_->Add(new TextView(std::string(" - ") + rp->T_cstr("SuggestionUpgrade", "Upgrade to a newer PPSSPP build"), FLAG_WRAP_TEXT, false))->SetShadow(true);
 		}
 	}
 }
 
 UI::EventReturn ReportFinishScreen::HandleViewFeedback(UI::EventParams &e) {
 	const std::string url = "https://" + Reporting::ServerHost() + "/game/" + Reporting::CurrentGameID();
-	LaunchBrowser(url.c_str());
+	System_LaunchUrl(LaunchUrlType::BROWSER_URL, url.c_str());
 	return EVENT_DONE;
 }

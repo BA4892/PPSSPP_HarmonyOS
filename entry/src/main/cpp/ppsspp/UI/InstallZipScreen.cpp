@@ -35,8 +35,8 @@ void InstallZipScreen::CreateViews() {
 	File::FileInfo fileInfo;
 	bool success = File::GetFileInfo(zipPath_, &fileInfo);
 
-	auto di = GetI18NCategory("Dialog");
-	auto iz = GetI18NCategory("InstallZip");
+	auto di = GetI18NCategory(I18NCat::DIALOG);
+	auto iz = GetI18NCategory(I18NCat::INSTALLZIP);
 
 	Margins actionMenuMargins(0, 100, 15, 0);
 
@@ -54,7 +54,7 @@ void InstallZipScreen::CreateViews() {
 	ZipFileContents contents = DetectZipFileContents(zipPath_, &zipInfo);
 
 	if (contents == ZipFileContents::ISO_FILE || contents == ZipFileContents::PSP_GAME_DIR) {
-		std::string question = iz->T("Install game from ZIP file?");
+		std::string_view question = iz->T("Install game from ZIP file?");
 		leftColumn->Add(new TextView(question, ALIGN_LEFT, false, new AnchorLayoutParams(10, 10, NONE, NONE)));
 		leftColumn->Add(new TextView(shortFilename, ALIGN_LEFT, false, new AnchorLayoutParams(10, 60, NONE, NONE)));
 
@@ -68,7 +68,7 @@ void InstallZipScreen::CreateViews() {
 
 		returnToHomebrew_ = true;
 	} else if (contents == ZipFileContents::TEXTURE_PACK) {
-		std::string question = iz->T("Install textures from ZIP file?");
+		std::string_view question = iz->T("Install textures from ZIP file?");
 		leftColumn->Add(new TextView(question, ALIGN_LEFT, false, new AnchorLayoutParams(10, 10, NONE, NONE)));
 		leftColumn->Add(new TextView(shortFilename, ALIGN_LEFT, false, new AnchorLayoutParams(10, 60, NONE, NONE)));
 
@@ -112,7 +112,7 @@ UI::EventReturn InstallZipScreen::OnInstall(UI::EventParams &params) {
 }
 
 void InstallZipScreen::update() {
-	auto iz = GetI18NCategory("InstallZip");
+	auto iz = GetI18NCategory(I18NCat::INSTALLZIP);
 
 	using namespace UI;
 	if (g_GameManager.GetState() != GameManagerState::IDLE) {
