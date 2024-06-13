@@ -4,8 +4,9 @@
 #include "Common/StringUtils.h"
 #include "Common/Log.h"
 #include "Common/TimeUtil.h"
-
+#if PPSSPP_PLATFORM(ANDROID)
 #include "android/jni/app-android.h"
+#endif
 
 #if PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__)
 

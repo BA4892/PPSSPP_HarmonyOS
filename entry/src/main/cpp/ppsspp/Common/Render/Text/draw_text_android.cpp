@@ -10,10 +10,8 @@
 #include "Common/Render/Text/draw_text.h"
 #include "Common/Render/Text/draw_text_android.h"
 
-#include "android/jni/app-android.h"
-
 #if PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__)
-
+#include "android/jni/app-android.h"
 #include <jni.h>
 
 TextDrawerAndroid::TextDrawerAndroid(Draw::DrawContext *draw) : TextDrawer(draw) {
