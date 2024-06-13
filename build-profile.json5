@@ -1,0 +1,50 @@
+{
+  "app": {
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "C:\\Users\\Administrator\\.ohos\\config\\default_vulkanohos_OmAI8RoGDIH5h_J_wI__X1BF-1YzbQAQPKcE_Xh6Oxg=.cer",
+          "storePassword": "0000001B4884E845A8B94CFFCD9211E2B06CC39D4E590DFD52A3DC04735369F42723EBE197D398EA3BB7CA",
+          "keyAlias": "debugKey",
+          "keyPassword": "0000001BF8500D5D9488DBC59B32C96DF27F0A9897BF7D0A44589FE4E0FE0E46EFA9951227628565009439",
+          "profile": "C:\\Users\\Administrator\\.ohos\\config\\default_vulkanohos_OmAI8RoGDIH5h_J_wI__X1BF-1YzbQAQPKcE_Xh6Oxg=.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "C:\\Users\\Administrator\\.ohos\\config\\default_vulkanohos_OmAI8RoGDIH5h_J_wI__X1BF-1YzbQAQPKcE_Xh6Oxg=.p12"
+        }
+      }
+    ],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "compileSdkVersion": "4.1.0(11)",
+        "compatibleSdkVersion": "4.1.0(11)",
+        "runtimeOS": "HarmonyOS",
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug",
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

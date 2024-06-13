@@ -1,0 +1,572 @@
+// This is generic code that is included in all Android apps that use the
+// Native framework by Henrik Rydgard (https://github.com/hrydgard/native).
+
+// It calls a set of methods defined in NativeApp.h. These should be implemented
+// by your game or app.
+
+#include <cstdlib>
+#include <cstdint>
+
+#include "app-ohos.h"
+#include "OHOSGraphicsContext.h"
+#include <sstream>
+#include <queue>
+#include <mutex>
+#include <thread>
+#include <atomic>
+
+
+#include "Common/Log.h"
+#include "Common/LogReporting.h"
+
+#include "Common/Net/Resolve.h"
+#include "Common/GPU/OpenGL/GLFeatures.h"
+
+#include "Common/System/NativeApp.h"
+#include "Common/System/System.h"
+#include "Common/Thread/ThreadUtil.h"
+#include "Common/File/Path.h"
+#include "Common/File/DirListing.h"
+#include "Common/File/VFS/VFS.h"
+#include "Common/Input/InputState.h"
+#include "Common/Data/Text/Parsers.h"
+#include "Common/GPU/Vulkan/VulkanLoader.h"
+
+#include "Common/GraphicsContext.h"
+#include "Common/StringUtils.h"
+#include "Core/Config.h"
+#include "Core/ConfigValues.h"
+#include "Core/Loaders.h"
+#include "Core/FileLoaders/LocalFileLoader.h"
+#include "Core/KeyMap.h"
+#include "Core/System.h"
+#include "Core/HLE/sceUsbCam.h"
+#include "Common/CPUDetect.h"
+#include "Common/Log.h"
+#include "ohos/OHOSOpenGLContext.h"
+#include "ohos/OHOSVulkanContext.h"
+
+bool useCPUThread = true;
+
+enum class EmuThreadState {
+	DISABLED,
+	START_REQUESTED,
+	RUNNING,
+	QUIT_REQUESTED,
+	STOPPED,
+};
+
+static std::thread emuThread;
+static std::atomic<int> emuThreadState((int)EmuThreadState::DISABLED);
+
+
+struct FrameCommand {
+	FrameCommand() {}
+	FrameCommand(std::string cmd, std::string prm) : command(cmd), params(prm) {}
+
+	std::string command;
+	std::string params;
+};
+
+static std::mutex frameCommandLock;
+static std::queue<FrameCommand> frameCommands;
+
+static std::string systemName;
+static std::string langRegion;
+static std::string mogaVersion;
+static std::string boardName;
+
+std::string g_externalDir;  // Original external dir (root of Android storage).
+std::string g_extFilesDir;  // App private external dir.
+std::string g_nativeLibDir;  // App native library dir
+
+static std::vector<std::string> g_additionalStorageDirs;
+
+static int optimalFramesPerBuffer = 0;
+static int optimalSampleRate = 0;
+static int sampleRate = 0;
+static int framesPerBuffer = 0;
+static int androidVersion;
+static int deviceType;
+
+// Should only be used for display detection during startup (for config defaults etc)
+// This is the ACTUAL display size, not the hardware scaled display size.
+// Exposed so it can be displayed on the touchscreen test.
+static int display_xres;
+static int display_yres;
+static int display_dpi_x;
+static int display_dpi_y;
+static int backbuffer_format;	// Android PixelFormat enum
+
+static int desiredBackbufferSizeX;
+static int desiredBackbufferSizeY;
+
+static float g_safeInsetLeft = 0.0;
+static float g_safeInsetRight = 0.0;
+static float g_safeInsetTop = 0.0;
+static float g_safeInsetBottom = 0.0;
+
+
+static std::atomic<bool> exitRenderLoop;
+static std::atomic<bool> renderLoopRunning;
+static bool renderer_inited = false;
+static std::mutex renderLock;
+
+static bool sustainedPerfSupported = false;
+
+static std::map<SystemPermission, PermissionStatus> permissions;
+
+
+
+#ifndef LOG_APP_NAME
+#define LOG_APP_NAME "PPSSPP"
+#endif
+
+#define MessageBox(a, b, c, d) OH_LOG_Print(LOG_APP_NAME, level, LOG_DOMAIN, "EglCore","%{public}s %s",(b), (c));
+
+
+static OHOSGraphicsContext *graphicsContext;
+
+
+
+// Only used in OpenGL mode.
+static void EmuThreadFunc() {
+	SetCurrentThreadName("EmuThread");
+    INFO_LOG(SYSTEM, "Entering emu thread");
+    // Wait for render loop to get started.
+    INFO_LOG(SYSTEM, "Runloop: Waiting for displayInit...");
+    while (!graphicsContext || graphicsContext->GetState() == GraphicsContextState::PENDING) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    	// Check the state of the graphics context before we try to feed it into NativeInitGraphics.
+    if (graphicsContext->GetState() != GraphicsContextState::INITIALIZED) {
+        ERROR_LOG(G3D, "Failed to initialize the graphics context! %d", (int)graphicsContext->GetState());
+        emuThreadState = (int)EmuThreadState::QUIT_REQUESTED;
+        return;
+    }
+    
+    if (!NativeInitGraphics(graphicsContext)) {
+        _assert_msg_(false, "NativeInitGraphics failed, might as well bail");
+        emuThreadState = (int)EmuThreadState::QUIT_REQUESTED;
+        return;
+    }
+    INFO_LOG(SYSTEM, "Graphics initialized. Entering loop.");
+    
+    // There's no real requirement that NativeInit happen on this thread.
+    // We just call the update/render loop here.
+    emuThreadState = (int)EmuThreadState::RUNNING;
+    while (emuThreadState != (int)EmuThreadState::QUIT_REQUESTED) {
+        {
+            std::lock_guard<std::mutex> renderGuard(renderLock);
+            NativeFrame(graphicsContext);
+        }
+        std::lock_guard<std::mutex> guard(frameCommandLock);
+    }
+    
+    INFO_LOG(SYSTEM, "QUIT_REQUESTED found, left EmuThreadFunc loop. Setting state to STOPPED.");
+    emuThreadState = (int)EmuThreadState::STOPPED;
+    NativeShutdownGraphics();
+    // Also ask the main thread to stop, so it doesn't hang waiting for a new frame.
+    graphicsContext->StopThread();
+    INFO_LOG(SYSTEM, "Leaving emu thread");
+}
+
+static void EmuThreadStart() {
+	INFO_LOG(SYSTEM, "EmuThreadStart");
+	emuThreadState = (int)EmuThreadState::START_REQUESTED;
+	emuThread = std::thread(&EmuThreadFunc);
+}
+
+// Call EmuThreadStop first, then keep running the GPU (or eat commands)
+// as long as emuThreadState isn't STOPPED and/or there are still things queued up.
+// Only after that, call EmuThreadJoin.
+static void EmuThreadStop(const char *caller) {
+	INFO_LOG(SYSTEM, "EmuThreadStop - stopping (%s)...", caller);
+	emuThreadState = (int)EmuThreadState::QUIT_REQUESTED;
+}
+
+static void EmuThreadJoin() {
+	emuThread.join();
+	emuThread = std::thread();
+	INFO_LOG(SYSTEM, "EmuThreadJoin - joined");
+}
+
+static void PushCommand(std::string cmd, std::string param) {
+	std::lock_guard<std::mutex> guard(frameCommandLock);
+	frameCommands.push(FrameCommand(cmd, param));
+}
+
+// Android implementation of callbacks to the Java part of the app
+void System_Toast(const char *text) {
+	PushCommand("toast", text);
+}
+
+void System_ShowKeyboard() {
+	PushCommand("showKeyboard", "");
+}
+
+void System_Vibrate(int length_ms) {
+	char temp[32];
+	snprintf(temp, sizeof(temp), "%d", length_ms);
+	PushCommand("vibrate", temp);
+}
+
+
+
+std::string System_GetProperty(SystemProperty prop) {
+	switch (prop) {
+	case SYSPROP_NAME:
+		return systemName;
+	case SYSPROP_LANGREGION:	// "en_US"
+		return langRegion;
+	case SYSPROP_MOGA_VERSION:
+		return mogaVersion;
+	case SYSPROP_BOARDNAME:
+		return boardName;
+	case SYSPROP_BUILD_VERSION:
+		return PPSSPP_GIT_VERSION;
+	default:
+		return "";
+	}
+}
+
+std::vector<std::string> System_GetPropertyStringVec(SystemProperty prop) {
+	switch (prop) {
+	case SYSPROP_ADDITIONAL_STORAGE_DIRS:
+		return g_additionalStorageDirs;
+
+	case SYSPROP_TEMP_DIRS:
+	default:
+		return std::vector<std::string>();
+	}
+}
+
+int System_GetPropertyInt(SystemProperty prop) {
+	switch (prop) {
+	case SYSPROP_SYSTEMVERSION:
+		return androidVersion;
+	case SYSPROP_DEVICE_TYPE:
+		return deviceType;
+	case SYSPROP_DISPLAY_XRES:
+		return display_xres;
+	case SYSPROP_DISPLAY_YRES:
+		return display_yres;
+	case SYSPROP_AUDIO_SAMPLE_RATE:
+		return sampleRate;
+	case SYSPROP_AUDIO_FRAMES_PER_BUFFER:
+		return framesPerBuffer;
+	case SYSPROP_AUDIO_OPTIMAL_SAMPLE_RATE:
+		return optimalSampleRate;
+	case SYSPROP_AUDIO_OPTIMAL_FRAMES_PER_BUFFER:
+		return optimalFramesPerBuffer;
+	default:
+		return -1;
+	}
+}
+
+
+
+
+
+
+
+
+
+
+
+// Easy way for the Java side to ask the C++ side for configuration options, such as
+// the rotation lock which must be controlled from Java on Android.
+static std::string QueryConfig(std::string query) {
+	char temp[128];
+	if (query == "screenRotation") {
+		INFO_LOG(G3D, "g_Config.screenRotation = %d", g_Config.iScreenRotation);
+		snprintf(temp, sizeof(temp), "%d", g_Config.iScreenRotation);
+		return std::string(temp);
+	} else if (query == "immersiveMode") {
+		return std::string(g_Config.bImmersiveMode ? "1" : "0");
+	} else if (query == "sustainedPerformanceMode") {
+		return std::string(g_Config.bSustainedPerformanceMode ? "1" : "0");
+	} else if (query == "androidJavaGL") {
+		// If we're using Vulkan, we say no... need C++ to use Vulkan.
+		if (GetGPUBackend() == GPUBackend::VULKAN) {
+			return "false";
+		}
+		// Otherwise, some devices prefer the Java init so play it safe.
+		return "true";
+	} else {
+		return "";
+	}
+}
+
+
+
+static void parse_args(std::vector<std::string> &args, const std::string value) {
+	// Simple argument parser so we can take args from extra params.
+	const char *p = value.c_str();
+
+	while (*p != '\0') {
+		while (isspace(*p)) {
+			p++;
+		}
+		if (*p == '\0') {
+			break;
+		}
+
+		bool done = false;
+		bool quote = false;
+		std::string arg;
+
+		while (!done) {
+			size_t sz = strcspn(p, "\"\\ \r\n\t");
+			arg += std::string(p, sz);
+			p += sz;
+
+			switch (*p) {
+			case '"':
+				quote = !quote;
+				p++;
+				break;
+
+			case '\\':
+				p++;
+				arg += std::string(p, 1);
+				p++;
+				break;
+
+			case '\0':
+				done = true;
+				break;
+
+			default:
+				// If it's not the above, it's whitespace.
+				if (!quote) {
+					done = true;
+				} else {
+					sz = strspn(p, " \r\n\t");
+					arg += std::string(p, sz);
+					p += sz;
+				}
+				break;
+			}
+		}
+
+		args.push_back(arg);
+
+		while (isspace(*p)) {
+			p++;
+		}
+	}
+}
+
+// Need to use raw Android logging before NativeInit.
+#define EARLY_LOG(...)  __android_log_print(ANDROID_LOG_INFO, "PPSSPP", __VA_ARGS__)
+
+bool System_AudioRecordingIsAvailable() {
+	return true;
+}
+
+bool System_AudioRecordingState() {
+	return false;
+}
+
+
+
+
+void System_AskForPermission(SystemPermission permission) {
+	switch (permission) {
+	case SYSTEM_PERMISSION_STORAGE:
+		PushCommand("ask_permission", "storage");
+		break;
+	}
+}
+
+PermissionStatus System_GetPermissionStatus(SystemPermission permission) {
+	if (androidVersion < 23) {
+		return PERMISSION_STATUS_GRANTED;
+	} else {
+		return permissions[permission];
+	}
+}
+void correctRatio(int &sz_x, int &sz_y, float scale) {
+	float x = (float)sz_x;
+	float y = (float)sz_y;
+	float ratio = x / y;
+	INFO_LOG(G3D, "CorrectRatio: Considering size: %0.2f/%0.2f=%0.2f for scale %f", x, y, ratio, scale);
+	float targetRatio;
+
+	// Try to get the longest dimension to match scale*PSP resolution.
+	if (x >= y) {
+		targetRatio = 480.0f / 272.0f;
+		x = 480.f * scale;
+		y = 272.f * scale;
+	} else {
+		targetRatio = 272.0f / 480.0f;
+		x = 272.0f * scale;
+		y = 480.0f * scale;
+	}
+
+	float correction = targetRatio / ratio;
+	INFO_LOG(G3D, "Target ratio: %0.2f ratio: %0.2f correction: %0.2f", targetRatio, ratio, correction);
+	if (ratio < targetRatio) {
+		y *= correction;
+	} else {
+		x /= correction;
+	}
+
+	sz_x = x;
+	sz_y = y;
+	INFO_LOG(G3D, "Corrected ratio: %dx%d", sz_x, sz_y);
+}
+
+void getDesiredBackbufferSize(int &sz_x, int &sz_y) {
+	sz_x = display_xres;
+	sz_y = display_yres;
+
+	int scale = g_Config.iAndroidHwScale;
+	// Override hw scale for TV type devices.
+	if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) == DEVICE_TYPE_TV)
+		scale = 0;
+
+	if (scale == 1) {
+		// If g_Config.iInternalResolution is also set to Auto (1), we fall back to "Device resolution" (0). It works out.
+		scale = g_Config.iInternalResolution;
+	} else if (scale >= 2) {
+		scale -= 1;
+	}
+
+	int max_res = std::max(System_GetPropertyInt(SYSPROP_DISPLAY_XRES), System_GetPropertyInt(SYSPROP_DISPLAY_YRES)) / 480 + 1;
+
+	scale = std::min(scale, max_res);
+
+	if (scale > 0) {
+		correctRatio(sz_x, sz_y, scale);
+	} else {
+		sz_x = 0;
+		sz_y = 0;
+	}
+}
+
+std::vector<std::string> System_GetCameraDeviceList() {
+	
+	std::vector<std::string> deviceListVector;
+	return deviceListVector;
+}
+
+
+
+napi_value Native_Init(napi_env env, napi_callback_info info)
+{
+    Path apkPath("/data/storage/el2/base/haps/entry/");
+    g_VFS.Register("", ZipFileReader::Create(apkPath, "assets/"));
+    
+    std::string user_data_path = "/data/storage/el2/base/haps/entry/files";
+    std::string externalStorageDir = "";
+    std::string cacheDir = "/data/storage/el2/base/haps/entry/cache";
+    std::string app_name;
+    std::string app_nice_name;
+    std::string version;
+    bool landscape;
+    NativeGetAppInfo(&app_name, &app_nice_name, &landscape, &version);
+    std::vector<const char *> args;
+    args.push_back(app_name.c_str());
+    NativeInit((int)args.size(), &args[0], user_data_path.c_str(), externalStorageDir.c_str(), cacheDir.c_str());
+    
+    retry:
+    	switch (g_Config.iGPUBackend) {
+    	case (int)GPUBackend::OPENGL:
+    		useCPUThread = true;
+    		INFO_LOG(SYSTEM, "NativeApp.init() -- creating OpenGL context (JavaGL)");
+    		graphicsContext = new OHOSOpenGLGraphicsContext();
+    		INFO_LOG(SYSTEM, "NativeApp.init() - launching emu thread");
+    		EmuThreadStart();
+    		break;
+    	case (int)GPUBackend::VULKAN:
+    	{
+    		INFO_LOG(SYSTEM, "NativeApp.init() -- creating Vulkan context");
+    		useCPUThread = false;
+    		// The Vulkan render manager manages its own thread.
+    		// We create and destroy the Vulkan graphics context in the app main thread though.
+    		OHOSVulkanContext *ctx = new OHOSVulkanContext();
+    		if (!ctx->InitAPI()) {
+    			INFO_LOG(SYSTEM, "Failed to initialize Vulkan, switching to OpenGL");
+    			g_Config.iGPUBackend = (int)GPUBackend::OPENGL;
+    			SetGPUBackend(GPUBackend::OPENGL);
+    			goto retry;
+    		} else {
+    			graphicsContext = ctx;
+    		}
+    		break;
+    	}
+    	default:
+    		ERROR_LOG(SYSTEM, "NativeApp.init(): iGPUBackend %d not supported. Switching to OpenGL.", (int)g_Config.iGPUBackend);
+    		g_Config.iGPUBackend = (int)GPUBackend::OPENGL;
+    		goto retry;
+    	}
+    
+    
+    return nullptr;
+
+}
+
+bool OpenGL_displayInit(void * window){
+    _assert_(useCPUThread);
+    INFO_LOG(G3D, "NativeApp.displayInit()");
+    bool firstStart = !renderer_inited;
+    // We should be running on the render thread here.
+    std::string errorMessage;
+    graphicsContext->initializeEgl(window);
+    
+    if (renderer_inited) {
+        // Would be really nice if we could get something on the GL thread immediately when shutting down,
+        // but the only mechanism for handling lost devices seems to be that onSurfaceCreated is called again,
+        // which ends up calling displayInit.
+
+        INFO_LOG(G3D, "NativeApp.displayInit() restoring");
+        EmuThreadStop("displayInit");
+        graphicsContext->BeginAndroidShutdown();
+        INFO_LOG(G3D, "BeginAndroidShutdown. Looping until emu thread done...");
+        // Skipping GL calls here because the old context is lost.
+        while (graphicsContext->ThreadFrame()) {
+            continue;
+        }
+        INFO_LOG(G3D, "Joining emu thread");
+        EmuThreadJoin();
+
+        graphicsContext->ThreadEnd();
+        graphicsContext->ShutdownFromRenderThread();
+
+        INFO_LOG(G3D, "Shut down both threads. Now let's bring it up again!");
+
+        if (!graphicsContext->InitFromRenderThread(window, 0, 0, 0, 0)) {
+            System_Toast("Graphics initialization failed. Quitting.");
+            return false;
+        }
+
+        graphicsContext->GetDrawContext()->SetErrorCallback([](const char *shortDesc, const char *details, void *userdata) {
+            g_OSD.Show(OSDType::MESSAGE_ERROR, details, 5.0);
+        }, nullptr);
+
+        EmuThreadStart();
+
+        graphicsContext->ThreadStart();
+
+        INFO_LOG(G3D, "Restored.");
+    } else {
+        INFO_LOG(G3D, "NativeApp.displayInit() first time");
+        if (!graphicsContext || !graphicsContext->InitFromRenderThread(window, 0, 0, 0, 0)) {
+            System_Toast("Graphics initialization failed. Quitting.");
+            return false;
+        }
+
+        graphicsContext->GetDrawContext()->SetErrorCallback([](const char *shortDesc, const char *details, void *userdata) {
+            g_OSD.Show(OSDType::MESSAGE_ERROR, details, 5.0);
+        }, nullptr);
+
+        graphicsContext->ThreadStart();
+        renderer_inited = true;
+    }
+    
+    System_PostUIMessage(UIMessage::RECREATE_VIEWS);
+    
+    return true;
+}
