@@ -5,36 +5,38 @@
 #include "napi/native_api.h"
 
 
+const unsigned int LOG_PRINT_DOMAIN = 0xFF00;
 // static  HelloTriangleApplication app;
-static napi_value Add(napi_env env, napi_callback_info info) {
+static napi_value Add(napi_env env, napi_callback_info i) {
+    std::string errorStr;
+    VulkanLoad(&errorStr);
+
+    VulkanContext* g_Vulkan = new VulkanContext();
+    VulkanContext::CreateInfo info{};
+    info.app_name = "PPSSPP";
+    info.app_ver = 100;
+    info.flags = VULKAN_FLAG_PRESENT_MAILBOX | VULKAN_FLAG_PRESENT_IMMEDIATE;
+    if (!g_Vulkan->CreateInstanceAndDevice(info)) {
+        delete g_Vulkan;
+    }
+
+    VkResult res = g_Vulkan->InitSurface(WINDOWSYSTEM_OHOS, (void *)PluginRender::window, nullptr);
+    if (res != VK_SUCCESS) {
+        ERROR_LOG(G3D, "g_Vulkan->InitSurface failed: '%s'", VulkanResultToString(res));
+    }
     
-//      app.nativeWindow = static_cast<OHNativeWindow*>(PluginRender::window);
-//     try {
-//         app.run();
-//     } catch (const std::exception &e) {
-//         std::cerr << e.what() << std::endl;
-//     }
+    //      app.nativeWindow = static_cast<OHNativeWindow*>(PluginRender::window);
+    //     try {
+    //         app.run();
+    //     } catch (const std::exception &e) {
+    //         std::cerr << e.what() << std::endl;
+    //     }
 
-    size_t requireArgc = 2;
-    size_t argc = 2;
-    napi_value args[2] = {nullptr};
 
-    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-
-    napi_valuetype valuetype0;
-    napi_typeof(env, args[0], &valuetype0);
-
-    napi_valuetype valuetype1;
-    napi_typeof(env, args[1], &valuetype1);
-
-    double value0;
-    napi_get_value_double(env, args[0], &value0);
-
-    double value1;
-    napi_get_value_double(env, args[1], &value1);
+  
 
     napi_value sum;
-    napi_create_double(env, value0 + value1, &sum);
+    napi_create_double(env, 1 + 1, &sum);
 
     return sum;
 }
@@ -44,8 +46,7 @@ static napi_value Add(napi_env env, napi_callback_info info) {
 
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
-    std::string errorStr;
-    VulkanLoad(&errorStr);
+
     napi_property_descriptor desc[] = {{"add", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr}};
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
 

@@ -1,7 +1,7 @@
 #include <ace/xcomponent/native_interface_xcomponent.h>
 #include <native_window/external_window.h>
 #include <vulkan/vulkan.h>
-
+#include <vulkan/vulkan_ohos.h>
 
 #include <iostream>
 #include <fstream>

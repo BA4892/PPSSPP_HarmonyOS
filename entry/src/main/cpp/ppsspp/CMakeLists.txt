@@ -261,6 +261,9 @@ if(OPENXR AND NOT ARMV7_DEVICE)
 	set(OPENGL_LIBRARIES GLESv3 EGL)
 elseif(NOT OPENGL_LIBRARIES AND USING_GLES2)
 	set(OPENGL_LIBRARIES GLESv2 EGL)
+	if(OHOS)
+	set(OPENGL_LIBRARIES GLESv3 EGL)
+	endif()
 endif()
 
 if(NOT OPENGL_LIBRARIES)
@@ -1300,6 +1303,7 @@ if(ANDROID)
  set(NativeAppSource
       ${NativeAppSource}
       ohos/app-ohos.cpp
+      ohos/ohos-log.h
       ohos/TestRunner.cpp
       ohos/OHOSGraphicsContext.h
       ohos/OHOSOpenGLContext.cpp
@@ -1630,6 +1634,8 @@ endif()
 
 if(ANDROID)
 	target_link_libraries(native log EGL OpenSLES)
+elseif(OHOS)
+    target_link_libraries(native hilog_ndk.z EGL OpenSLES)
 elseif(WIN32)
 	target_link_libraries(native ws2_32 winmm)
 elseif(${CMAKE_SYSTEM_NAME} MATCHES "^(DragonFly|FreeBSD|NetBSD)$")
@@ -2438,7 +2444,7 @@ else()
 endif()
 
 include_directories(ext/libchdr/include)
-
+message("xxxxx" ${OPENGL_LIBRARIES})
 target_link_libraries(${CoreLibName} Common native chdr kirk cityhash sfmt19937 xbrz xxhash rcheevos minimp3 at3_standalone ${GlslangLibs}
 	${CoreExtraLibs} ${OPENGL_LIBRARIES} ${X11_LIBRARIES} ${CMAKE_DL_LIBS})
 

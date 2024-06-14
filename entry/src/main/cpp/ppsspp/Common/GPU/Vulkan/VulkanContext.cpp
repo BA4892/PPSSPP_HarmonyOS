@@ -30,7 +30,7 @@
 #ifdef USE_CRT_DBG
 #define new DBG_NEW
 #endif
-
+#include <vulkan/vulkan_ohos.h>
 using namespace PPSSPP_VK;
 
 VulkanLogOptions g_LogOptions;
@@ -898,6 +898,7 @@ VkResult VulkanContext::InitSurface(WindowSystem winsys, void *data1, void *data
 	return ReinitSurface();
 }
 
+
 VkResult VulkanContext::ReinitSurface() {
 	if (surface_ != VK_NULL_HANDLE) {
 		INFO_LOG(G3D, "Destroying Vulkan surface (%d, %d)", swapChainExtent_.width, swapChainExtent_.height);
@@ -931,6 +932,16 @@ VkResult VulkanContext::ReinitSurface() {
 		retval = vkCreateAndroidSurfaceKHR(instance_, &android, nullptr, &surface_);
 		break;
 	}
+#endif
+#if defined(__OHOS__)
+    case WINDOWSYSTEM_OHOS: {
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        VkSurfaceCreateInfoOHOS surfaceCreateInfo = {};
+        surfaceCreateInfo.sType = VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS;
+        surfaceCreateInfo.window = (OHNativeWindow*)winsysData1_; // 这里的nativeWindow就是从上一步骤OnSurfaceCreatedCB回调函数中拿到的
+        retval = vkCreateSurfaceOHOS(instance_, &surfaceCreateInfo, nullptr, &surface_);
+        break;
+    }
 #endif
 #if defined(VK_USE_PLATFORM_METAL_EXT)
 	case WINDOWSYSTEM_METAL_EXT:

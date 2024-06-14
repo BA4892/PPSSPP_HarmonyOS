@@ -23,6 +23,10 @@
 
 #endif
 
+#if PPSSPP_PLATFORM(OHOS)
+#include "ohos/ohos-log.h"
+#endif
+
 #include <algorithm>
 #include <cstring>
 
@@ -61,6 +65,10 @@ void GenericLog(LogLevel level, LogType type, const char *file, int line, const 
 		char temp[512];
 		vsnprintf(temp, sizeof(temp), fmt, args);
 		__android_log_print(ANDROID_LOG_INFO, "PPSSPP", "EARLY: %s", temp);
+#elif PPSSPP_PLATFORM(OHOS)
+        char temp[512];
+        vsnprintf(temp, sizeof(temp), fmt, args);
+        OHOS::OH_LOG_Print(OHOS::LOG_APP,OHOS:: LOG_INFO, 0xFF00, "PPSSPP", "EARLY: %{public}s", temp);
 #else
 		vprintf(fmt, args);
 		printf("\n");

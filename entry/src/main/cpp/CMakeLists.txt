@@ -69,7 +69,7 @@ add_subdirectory(ppsspp)
 
 add_library(entry SHARED
     napi_init.cpp
-    vulkan.h
+    test-vulkan.h
     render/egl_core.cpp
     render/plugin_render.cpp
     manager/plugin_manager.cpp
