@@ -130,6 +130,8 @@ VkResult VulkanContext::CreateInstance(const CreateInfo &info) {
 	instance_extensions_enabled_.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
 #elif defined(__ANDROID__)
 	instance_extensions_enabled_.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
+#elif defined(__OHOS__)
+    instance_extensions_enabled_.push_back(VK_OHOS_SURFACE_EXTENSION_NAME);
 #else
 #if defined(VK_USE_PLATFORM_XLIB_KHR)
 	if (IsInstanceExtensionAvailable(VK_KHR_XLIB_SURFACE_EXTENSION_NAME)) {
@@ -935,7 +937,7 @@ VkResult VulkanContext::ReinitSurface() {
 #endif
 #if defined(__OHOS__)
     case WINDOWSYSTEM_OHOS: {
-        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        VkSurfaceKHR surface;
         VkSurfaceCreateInfoOHOS surfaceCreateInfo = {};
         surfaceCreateInfo.sType = VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS;
         surfaceCreateInfo.window = (OHNativeWindow*)winsysData1_; // 这里的nativeWindow就是从上一步骤OnSurfaceCreatedCB回调函数中拿到的

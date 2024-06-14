@@ -326,8 +326,8 @@ public:
 	const PhysicalDeviceFeatures &GetDeviceFeatures() const { return deviceFeatures_; }
 	const VulkanPhysicalDeviceInfo &GetDeviceInfo() const { return deviceInfo_; }
 	const VkSurfaceCapabilitiesKHR &GetSurfaceCapabilities() const { return surfCapabilities_; }
-
-	bool IsInstanceExtensionAvailable(const char *extensionName) const {
+    const VkSurfaceKHR &GetSurface() const { return surface_; }
+    bool IsInstanceExtensionAvailable(const char *extensionName) const {
 		for (const auto &iter : instance_extension_properties_) {
 			if (!strcmp(extensionName, iter.extensionName))
 				return true;

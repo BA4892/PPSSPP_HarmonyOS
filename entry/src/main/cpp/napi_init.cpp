@@ -1,16 +1,20 @@
 
 #include "manager/plugin_manager.h"
-#include "ppsspp/Common/GPU/Vulkan/VulkanLoader.h"
+
 #include "ppsspp/Common/GPU/Vulkan/VulkanContext.h"
 #include "napi/native_api.h"
-
+#include "test-vulkan.h"
 
 const unsigned int LOG_PRINT_DOMAIN = 0xFF00;
-// static  HelloTriangleApplication app;
+static  HelloTriangleApplication app;
+#include "ppsspp/ohos/OHOSVulkanContext.h"
+static  OHOSVulkanContext vulkanContext{};
 static napi_value Add(napi_env env, napi_callback_info i) {
     std::string errorStr;
     VulkanLoad(&errorStr);
-
+//     vulkanContext.InitAPI();
+//     vulkanContext.InitFromRenderThread((void *)PluginRender::window, 399, 333, 1, 0);
+//     VulkanContext *g_Vulkan = (VulkanContext *)vulkanContext.GetAPIContext();
     VulkanContext* g_Vulkan = new VulkanContext();
     VulkanContext::CreateInfo info{};
     info.app_name = "PPSSPP";
@@ -19,18 +23,26 @@ static napi_value Add(napi_env env, napi_callback_info i) {
     if (!g_Vulkan->CreateInstanceAndDevice(info)) {
         delete g_Vulkan;
     }
-
     VkResult res = g_Vulkan->InitSurface(WINDOWSYSTEM_OHOS, (void *)PluginRender::window, nullptr);
     if (res != VK_SUCCESS) {
         ERROR_LOG(G3D, "g_Vulkan->InitSurface failed: '%s'", VulkanResultToString(res));
     }
-    
-    //      app.nativeWindow = static_cast<OHNativeWindow*>(PluginRender::window);
-    //     try {
-    //         app.run();
-    //     } catch (const std::exception &e) {
-    //         std::cerr << e.what() << std::endl;
-    //     }
+    bool success = true;
+    if (g_Vulkan->InitSwapchain()) {
+    } else {
+        success = false;
+    }
+    try {
+        app.run(
+        g_Vulkan->GetInstance(), 
+        g_Vulkan->GetSurface(), 
+        g_Vulkan->GetDevice(), 
+        g_Vulkan->GetCurrentPhysicalDevice(), 
+        g_Vulkan->GetSwapchain()
+        );
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << std::endl;
+    }
 
 
   
