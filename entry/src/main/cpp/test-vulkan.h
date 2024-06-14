@@ -83,8 +83,10 @@ public:
         this->physicalDevice = physicalDevice;
         this->swapChain = swapChain;
         initVulkan();
-        mainLoop();
-        cleanup();
+    }
+    void mainLoop() {
+        drawFrame();
+        vkDeviceWaitIdle(device);
     }
     OHNativeWindow *nativeWindow;
 
@@ -151,11 +153,7 @@ private:
         createSyncObjects();
     }
 
-    void mainLoop() {
-        drawFrame();
-        vkDeviceWaitIdle(device);
-    }
-
+  
     void cleanupSwapChain() {
         for (auto framebuffer : swapChainFramebuffers) {
             vkDestroyFramebuffer(device, framebuffer, nullptr);
