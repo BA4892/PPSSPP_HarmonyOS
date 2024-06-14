@@ -1,11 +1,11 @@
 
+#include "Common/System/NativeApp.h"
 #include "manager/plugin_manager.h"
 
 #include "ppsspp/Common/GPU/Vulkan/VulkanContext.h"
 #include "napi/native_api.h"
 #include "test-vulkan.h"
-
-const unsigned int LOG_PRINT_DOMAIN = 0xFF00;
+static std::mutex renderLock;
 static  HelloTriangleApplication app;
 #include "ppsspp/ohos/OHOSVulkanContext.h"
 static  OHOSVulkanContext* graphicsContext;
@@ -18,20 +18,22 @@ static napi_value Add(napi_env env, napi_callback_info i) {
     bool  exitRenderLoop  =false;
     graphicsContext->ThreadStart();
     renderer_inited = true;
-    app.run(g_Vulkan->GetInstance(), g_Vulkan->GetSurface(), g_Vulkan->GetDevice(),
-            g_Vulkan->GetCurrentPhysicalDevice(), g_Vulkan->GetSwapchain());
-    while (!exitRenderLoop) {
-      app.mainLoop();
+//     app.run(g_Vulkan->GetInstance(), g_Vulkan->GetSurface(), g_Vulkan->GetDevice(),
+//             g_Vulkan->GetCurrentPhysicalDevice(), g_Vulkan->GetSwapchain());
+    
+    if (!exitRenderLoop) {
+        if (!NativeInitGraphics(graphicsContext)) {
+            ERROR_LOG(G3D, "Failed to initialize graphics.");
+            // Gonna be in a weird state here..
+        }
+        while (!exitRenderLoop) {
+            {
+                std::lock_guard<std::mutex> renderGuard(renderLock);
+                NativeFrame(graphicsContext);
+            }
+        }
     }
-
-    try {
-      
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << std::endl;
-    }
-
-
-  
+        
 
     napi_value sum;
     napi_create_double(env, 1 + 1, &sum);
@@ -47,8 +49,9 @@ static napi_value Init(napi_env env, napi_value exports) {
 
     napi_property_descriptor desc[] = {{"add", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr}};
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
-
-
+    std::vector<const char *> args;
+    args.push_back("ppsspp");
+    NativeInit(1, &args[0], "/data/storage/el2/base/haps/entry/files", "/data/storage/el2/base/haps/entry/bundle", "/data/storage/el2/base/haps/entry/cache");
     OHOSVulkanContext *ctx = new OHOSVulkanContext();
     if (!ctx->InitAPI()) {
         INFO_LOG(SYSTEM, "Failed to initialize Vulkan, switching to OpenGL");

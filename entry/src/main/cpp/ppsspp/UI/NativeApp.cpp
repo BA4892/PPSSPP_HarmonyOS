@@ -23,6 +23,7 @@
 //
 // Windows has its own code that bypasses the framework entirely.
 
+
 #include "ppsspp_config.h"
 
 // Background worker threads should be spawned in NativeInit and joined
@@ -58,6 +59,10 @@
 #include "Common/UI/IconCache.h"
 #if PPSSPP_PLATFORM(ANDROID)
 #include "android/jni/app-android.h"
+#endif
+
+#if PPSSPP_PLATFORM(OHOS)
+#include "ohos/ohos-log.h"
 #endif
 #include "Common/System/Display.h"
 #include "Common/System/Request.h"
@@ -125,6 +130,7 @@
 #include "UI/OnScreenDisplay.h"
 #include "UI/RemoteISOScreen.h"
 #include "UI/Theme.h"
+
 
 #if defined(USING_QT_UI)
 #include <QFontDatabase>
@@ -681,6 +687,9 @@ void NativeInit(int argc, const char *argv[], const char *savegame_dir, const ch
 #if PPSSPP_PLATFORM(ANDROID)
 	logger = new AndroidLogger();
 	logman->AddListener(logger);
+#elif PPSSPP_PLATFORM(OHOS)
+    logger = new OHOSLogger();
+    logman->AddListener(logger);
 #elif (defined(MOBILE_DEVICE) && !defined(_DEBUG))
 	// Enable basic logging for any kind of mobile device, since LogManager doesn't.
 	// The MOBILE_DEVICE/_DEBUG condition matches LogManager.cpp.

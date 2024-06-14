@@ -35,6 +35,7 @@ export default class EntryAbility extends UIAbility {
     const clientPath = await this.context.resourceManager.getRawFileContent('frag.spv')
     const keyPath = await this.context.resourceManager.getRawFileContent('vert.spv')
     console.log("path xxxx"+ this.context.cacheDir + "/frag.spv");
+    console.log("path xxxx"+ this.context.filesDir +  this.context.tempDir + this.context.resourceDir + this.context.bundleCodeDir + this.context.preferencesDir );
     writeFile(this.context.cacheDir + "/frag.spv", clientPath)
     writeFile(this.context.cacheDir + "/vert.spv", keyPath)
 

@@ -15,6 +15,7 @@
 #include <thread>
 #include <atomic>
 
+#include "ohos/ohos-log.h"
 
 #include "Common/Log.h"
 #include "Common/LogReporting.h"
@@ -124,8 +125,50 @@ static std::map<SystemPermission, PermissionStatus> permissions;
 
 #define MessageBox(a, b, c, d) OH_LOG_Print(LOG_APP_NAME, level, LOG_DOMAIN, "EglCore","%{public}s %s",(b), (c));
 
+void OHOSLogger::Log(const LogMessage &message)  {
+    OHOS::LogLevel mode;
+    switch (message.level) {
+    case LogLevel::LWARNING:
+        mode = OHOS::LOG_WARN;
+        break;
+    case LogLevel::LERROR:
+        mode =  OHOS::LOG_ERROR;
+        break;
+    default:
+        mode = OHOS::LOG_INFO;
+        break;
+    }
+
+    // Long log messages need splitting up.
+    // Not sure what the actual limit is (seems to vary), but let's be conservative.
+    const size_t maxLogLength = 512;
+    if (message.msg.length() < maxLogLength) {
+        // Log with simplified headers as Android already provides timestamp etc.
+        OHOS::OH_LOG_Print(OHOS::LOG_APP, mode, 0xFF00, LOG_APP_NAME, "[%{public}s] %{public}s", message.log, message.msg.c_str());
+    } else {
+        std::string msg = message.msg;
+
+        // Ideally we should split at line breaks, but it's at least fairly usable anyway.
+        std::string first_part = msg.substr(0, maxLogLength);
+        OHOS::OH_LOG_Print(OHOS::LOG_APP, mode, 0xFF00, LOG_APP_NAME, "[%{public}s] %{public}s", message.log,
+                           first_part.c_str());
+        msg = msg.substr(maxLogLength);
+
+        while (msg.length() > maxLogLength) {
+            std::string first_part = msg.substr(0, maxLogLength);
+            OHOS::OH_LOG_Print(OHOS::LOG_APP, mode, 0xFF00, LOG_APP_NAME, "%{public}s",
+                               first_part.c_str());
+            msg = msg.substr(maxLogLength);
+        }
+        // Print the final part.
+        OHOS::OH_LOG_Print(OHOS::LOG_APP, mode, 0xFF00, LOG_APP_NAME, "%{public}s", msg.c_str());
+    }
+}
+
 
 static OHOSGraphicsContext *graphicsContext;
+
+
 
 
 

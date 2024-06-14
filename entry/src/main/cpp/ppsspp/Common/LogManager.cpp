@@ -68,7 +68,7 @@ void GenericLog(LogLevel level, LogType type, const char *file, int line, const 
 #elif PPSSPP_PLATFORM(OHOS)
         char temp[512];
         vsnprintf(temp, sizeof(temp), fmt, args);
-        OHOS::OH_LOG_Print(OHOS::LOG_APP,OHOS:: LOG_INFO, 0xFF00, "PPSSPP", "EARLY: %{public}s", temp);
+        OHOS::OH_LOG_Print(OHOS::LOG_APP, OHOS:: LOG_INFO, 0xFF00, "PPSSPP", "EARLY: %{public}s", temp);
 #else
 		vprintf(fmt, args);
 		printf("\n");
