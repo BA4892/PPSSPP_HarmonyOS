@@ -1,4 +1,6 @@
 
+#include "Common/File/VFS/VFS.h"
+#include "Common/File/VFS/DirectoryReader.h"
 #include "Common/System/NativeApp.h"
 #include "manager/plugin_manager.h"
 
@@ -46,12 +48,15 @@ static napi_value Add(napi_env env, napi_callback_info i) {
 
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
+    
 
     napi_property_descriptor desc[] = {{"add", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr}};
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     std::vector<const char *> args;
     args.push_back("ppsspp");
-    NativeInit(1, &args[0], "/data/storage/el2/base/haps/entry/files", "/data/storage/el2/base/haps/entry/bundle", "/data/storage/el2/base/haps/entry/cache");
+
+    g_VFS.Register("", new DirectoryReader(Path("/data/storage/el1/bundle/entry/resources/resfile/assets")));
+    NativeInit(1, &args[0], "/data/storage/el2/base/haps/entry/files", "/data/storage/el1/bundle/entry/resources/resfile", "/data/storage/el2/base/haps/entry/cache");
     OHOSVulkanContext *ctx = new OHOSVulkanContext();
     if (!ctx->InitAPI()) {
         INFO_LOG(SYSTEM, "Failed to initialize Vulkan, switching to OpenGL");

@@ -118,9 +118,9 @@ endif()
 
 include(CheckCXXSourceCompiles)
 include(GNUInstallDirs)
-
+if(NOT OHOS)
 add_definitions(-DASSETS_DIR="${CMAKE_INSTALL_FULL_DATADIR}/ppsspp/assets/")
-
+endif()
 if(OPENXR AND NOT ARMV7_DEVICE)
 	add_definitions(-DOPENXR)
 	add_subdirectory(ext/OpenXR-SDK)

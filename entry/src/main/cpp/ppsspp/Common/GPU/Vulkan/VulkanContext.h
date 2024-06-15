@@ -37,6 +37,7 @@ enum {
 	VULKAN_VENDOR_IMGTEC = 0x00001010,  // PowerVR
 	VULKAN_VENDOR_APPLE = 0x0000106b,  // Apple through MoltenVK
 	VULKAN_VENDOR_MESA = 0x00010005, // lavapipe
+    VULKAN_VENDOR_MALANG = 0x000019e5, // lavapipe
 };
 
 VK_DEFINE_HANDLE(VmaAllocator);

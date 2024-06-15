@@ -34,16 +34,13 @@ export default class EntryAbility extends UIAbility {
   async initApp(windowStage: window.WindowStage){
     const clientPath = await this.context.resourceManager.getRawFileContent('frag.spv')
     const keyPath = await this.context.resourceManager.getRawFileContent('vert.spv')
-    console.log("path xxxx"+ this.context.cacheDir + "/frag.spv");
-    console.log("path xxxx"+ this.context.filesDir +  this.context.tempDir + this.context.resourceDir + this.context.bundleCodeDir + this.context.preferencesDir );
+    console.log("path xxxx"+ this.context.filesDir +  this.context.tempDir + this.context.resourceDir);
+
+    let can = await fs.access(this.context.resourceDir + "/assets")
+    let z7 = await fs.access(this.context.resourceDir + "/assets/7z.png")
+    console.log("assets can access" + this.context.resourceDir + "/assets");
     writeFile(this.context.cacheDir + "/frag.spv", clientPath)
     writeFile(this.context.cacheDir + "/vert.spv", keyPath)
-
-  }
-  onWindowStageCreate(windowStage: window.WindowStage): void {
-    // Main window is created, set main page for this ability
-    hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
-    this.initApp(windowStage)
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
         hilog.error(0x0000, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err) ?? '');
@@ -51,6 +48,12 @@ export default class EntryAbility extends UIAbility {
       }
       hilog.info(0x0000, 'testTag', 'Succeeded in loading the content.');
     });
+  }
+  onWindowStageCreate(windowStage: window.WindowStage): void {
+    // Main window is created, set main page for this ability
+    hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
+    this.initApp(windowStage)
+
 
   }
 
