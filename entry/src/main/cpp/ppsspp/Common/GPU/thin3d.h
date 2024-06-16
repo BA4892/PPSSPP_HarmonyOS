@@ -866,6 +866,9 @@ public:
 
 	// Total amount of frames rendered. Unaffected by game pause, so more robust than gpuStats.numFlips
 	virtual int GetFrameCount() = 0;
+    virtual void* GetRenderContext(){
+        return nullptr;
+    };
 
 	virtual std::string GetGpuProfileString() const {
 		return "";

@@ -537,6 +537,9 @@ public:
 		return steps_.size();
 	}
 
+    VulkanQueueRunner queueRunner_;
+    FrameData frameData_[VulkanContext::MAX_INFLIGHT_FRAMES];
+
 private:
 	void EndCurRenderStep();
 
@@ -558,7 +561,6 @@ private:
 
 	FrameDataShared frameDataShared_;
 
-	FrameData frameData_[VulkanContext::MAX_INFLIGHT_FRAMES];
 	int newInflightFrames_ = -1;
 	int inflightFramesAtStart_ = 0;
 
@@ -593,7 +595,6 @@ private:
 	// Execution time state
 	VulkanContext *vulkan_;
 	std::thread renderThread_;
-	VulkanQueueRunner queueRunner_;
 
 	// For pushing data on the queue.
 	std::mutex pushMutex_;

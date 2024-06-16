@@ -411,6 +411,8 @@ public:
 	int GetLastDeleteCount() const {
 		return frame_[curFrame_].deleteList.GetLastDeleteCount();
 	}
+    // Swap chain extent
+    VkExtent2D swapChainExtent_{};
 
 private:
 	bool ChooseQueue();
@@ -468,8 +470,7 @@ private:
 	// Custom collection of things that are good to know
 	VulkanPhysicalDeviceInfo deviceInfo_{};
 
-	// Swap chain extent
-	VkExtent2D swapChainExtent_{};
+	
 
 	int flags_ = 0;
 	PerfClass devicePerfClass_ = PerfClass::SLOW;

@@ -265,6 +265,14 @@ public:
 	void EnableHacks(uint32_t hacks) {
 		hacksEnabled_ = hacks;
 	}
+    // Swap chain management
+    struct SwapchainImageData {
+        VkImage image;
+        VkImageView view;
+    };
+    std::vector<VkFramebuffer> framebuffers_;
+    std::vector<SwapchainImageData> swapchainImages_;
+    uint32_t swapchainImageCount_ = 0;
 
 private:
 	bool InitBackbufferFramebuffers(int width, int height);
@@ -315,14 +323,7 @@ private:
 
 	VulkanBarrierBatch recordBarrier_;
 
-	// Swap chain management
-	struct SwapchainImageData {
-		VkImage image;
-		VkImageView view;
-	};
-	std::vector<VkFramebuffer> framebuffers_;
-	std::vector<SwapchainImageData> swapchainImages_;
-	uint32_t swapchainImageCount_ = 0;
+
 	struct DepthBufferInfo {
 		VkFormat format = VK_FORMAT_UNDEFINED;
 		VkImage image = VK_NULL_HANDLE;

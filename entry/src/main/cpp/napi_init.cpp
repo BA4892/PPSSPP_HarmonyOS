@@ -34,7 +34,8 @@ static napi_value Add(napi_env env, napi_callback_info i) {
             {
                 std::lock_guard<std::mutex> renderGuard(renderLock);
           
-                NativeFrame(graphicsContext);
+                //NativeFrame(graphicsContext);
+                app.mainLoop();
             }
         }
     }

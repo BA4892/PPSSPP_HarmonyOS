@@ -379,7 +379,7 @@ class VKContext : public DrawContext {
 public:
 	VKContext(VulkanContext *vulkan, bool useRenderThread);
 	~VKContext();
-
+    
 	BackendState GetCurrentBackendState() const override {
 		return BackendState{
 			(u32)renderManager_.GetNumSteps(),
@@ -391,7 +391,9 @@ public:
 	void Wait() override {
 		vkDeviceWaitIdle(vulkan_->GetDevice());
 	}
-
+    void* GetRenderContext() override {
+        return &renderManager_;
+    }
 	const DeviceCaps &GetDeviceCaps() const override {
 		return caps_;
 	}
@@ -557,12 +559,13 @@ public:
 		return renderManager_.GetGpuProfileString();
 	}
 
+    VulkanRenderManager renderManager_;
+
 private:
 	VulkanTexture *GetNullTexture();
 	VulkanContext *vulkan_ = nullptr;
 
 	int frameCount_ = 0;
-	VulkanRenderManager renderManager_;
 
 	VulkanTexture *nullTexture_ = nullptr;
 
