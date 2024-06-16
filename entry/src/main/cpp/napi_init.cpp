@@ -5,12 +5,14 @@
 #include "manager/plugin_manager.h"
 
 #include "ppsspp/Common/GPU/Vulkan/VulkanContext.h"
+#include "ppsspp/ohos/OHOSVulkanContext.h"
 #include "napi/native_api.h"
 #include "test-vulkan.h"
 static std::mutex renderLock;
-static  HelloTriangleApplication app;
-#include "ppsspp/ohos/OHOSVulkanContext.h"
+
 static  OHOSVulkanContext* graphicsContext;
+
+static test::HelloTriangleApplication app;
 static bool  renderer_inited = false;
 static napi_value Add(napi_env env, napi_callback_info i) {
     if(renderer_inited)
@@ -20,17 +22,18 @@ static napi_value Add(napi_env env, napi_callback_info i) {
     bool  exitRenderLoop  =false;
     graphicsContext->ThreadStart();
     renderer_inited = true;
-//     app.run(g_Vulkan->GetInstance(), g_Vulkan->GetSurface(), g_Vulkan->GetDevice(),
-//             g_Vulkan->GetCurrentPhysicalDevice(), g_Vulkan->GetSwapchain());
-    
+ 
+    Draw::DrawContext* draw = graphicsContext->GetDrawContext();
     if (!exitRenderLoop) {
         if (!NativeInitGraphics(graphicsContext)) {
             ERROR_LOG(G3D, "Failed to initialize graphics.");
             // Gonna be in a weird state here..
         }
+        app.run(g_Vulkan, draw);
         while (!exitRenderLoop) {
             {
                 std::lock_guard<std::mutex> renderGuard(renderLock);
+          
                 NativeFrame(graphicsContext);
             }
         }
