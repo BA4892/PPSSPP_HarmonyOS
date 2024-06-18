@@ -24,16 +24,6 @@ namespace test {
 #include <optional>
 
 
-
-
-
-
-struct SwapChainSupportDetails {
-    VkSurfaceCapabilitiesKHR capabilities;
-    std::vector<VkSurfaceFormatKHR> formats;
-    std::vector<VkPresentModeKHR> presentModes;
-};
-
 const std::vector<uint16_t> indices = {
     0, 1, 2, 2, 3, 0
 };
@@ -41,10 +31,7 @@ const std::vector<uint16_t> indices = {
 class HelloTriangleApplication {
 public:
     void run(VulkanContext &context, Draw::DrawContext &draw) {
-        this->instance = context.GetInstance();
-        this->surface = context.GetSurface();
         this->device = context.GetDevice();
-       
         this->physicalDevice = context.GetCurrentPhysicalDevice();
         this->swapChain = context.GetSwapchain();
         this->graphicsQueue = context.GetGraphicsQueue();
@@ -67,15 +54,12 @@ private:
     
     VulkanRenderManager* renderManager;
     VulkanContext* context;
-    VkInstance instance;
-    VkSurfaceKHR surface;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
     VkDevice device;
     VkQueue graphicsQueue;
     VkSwapchainKHR swapChain;
     
     VkFormat swapChainImageFormat;
-    VkCommandPool commandPool;
     FrameData frameData_[VulkanContext::MAX_INFLIGHT_FRAMES];
     
 
@@ -94,7 +78,6 @@ private:
         gpdesc = new VKRGraphicsPipelineDesc();
         createRenderPass();
         createGraphicsPipeline();
-        createCommandPool();
         createIndexBuffer();
     }
 
@@ -115,7 +98,7 @@ private:
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
         
-       VKRGraphicsPipelineDesc &desc = *gpdesc;
+        VKRGraphicsPipelineDesc &desc = *gpdesc;
         
         desc.vertexShader =  Promise<VkShaderModule>::AlreadyDone(vertShaderModule);
         desc.fragmentShader = Promise<VkShaderModule>::AlreadyDone(fragShaderModule);
@@ -178,18 +161,6 @@ private:
 
     }
 
-    void createCommandPool() {
-        const int queueFamilyIndices =  context->GetGraphicsQueueFamilyIndex();
-
-        VkCommandPoolCreateInfo poolInfo{};
-        poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-        poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        poolInfo.queueFamilyIndex = queueFamilyIndices;
-
-        if (vkCreateCommandPool(device, &poolInfo, nullptr, &commandPool) != VK_SUCCESS) {
-            throw std::runtime_error("failed to create graphics command pool!");
-        }
-    }
 
     void createIndexBuffer() {
         VkDeviceSize bufferSize = sizeof(indices[0]) * indices.size();
