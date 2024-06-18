@@ -76,16 +76,20 @@ const std::vector<uint16_t> indices = {
 
 class HelloTriangleApplication {
 public:
-    void run(VulkanContext* context, Draw::DrawContext* draw) {
-        this->instance = context->GetInstance();
-        this->surface = context->GetSurface();
-        this->device = context->GetDevice();
-        this->physicalDevice =context->GetCurrentPhysicalDevice();
-        this->swapChain = context->GetSwapchain();
-        this->graphicsQueue = context->GetGraphicsQueue();
-        this->swapChainImageFormat = context->GetSwapchainFormat();
-        renderManager = (VulkanRenderManager*) draw->GetRenderContext();
-        this->context = context;
+    void run(VulkanContext &context, Draw::DrawContext &draw) {
+        this->instance = context.GetInstance();
+        this->surface = context.GetSurface();
+        this->device = context.GetDevice();
+        this->physicalDevice = context.GetCurrentPhysicalDevice();
+        this->swapChain = context.GetSwapchain();
+        this->graphicsQueue = context.GetGraphicsQueue();
+        this->swapChainImageFormat = context.GetSwapchainFormat();
+        renderManager = (VulkanRenderManager*) draw.GetRenderContext();
+        this->context = &context;
+        for (int i = 0; i < VulkanContext::MAX_INFLIGHT_FRAMES; i++) {
+            frameData_[i].Init(&context, i);
+        }
+        sharedFrame.Init(&context, false, false);
         initVulkan();
     }
     void mainLoop() {
@@ -95,9 +99,9 @@ public:
     OHNativeWindow *nativeWindow;
 
 private:
+    
     VulkanRenderManager* renderManager;
     VulkanContext* context;
-    
     VkInstance instance;
     VkSurfaceKHR surface;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
@@ -107,32 +111,17 @@ private:
     
     VkFormat swapChainImageFormat;
     VkCommandPool commandPool;
+    FrameData frameData_[VulkanContext::MAX_INFLIGHT_FRAMES];
     
 
     VkRenderPass renderPass;
     VkPipeline graphicsPipeline;
 
-
-    VkImage textureImage;
-    VkDeviceMemory textureImageMemory;
-    VkImageView textureImageView;
-    VkSampler textureSampler;
-
-    VkBuffer vertexBuffer;
-    VkDeviceMemory vertexBufferMemory;
     VkBuffer indexBuffer;
     VkDeviceMemory indexBufferMemory;
 
-    std::vector<VkDescriptorSet> descriptorSets;
 
-    std::vector<VkCommandBuffer> commandBuffers;
-
-    std::vector<VkSemaphore> imageAvailableSemaphores;
-    std::vector<VkSemaphore> renderFinishedSemaphores;
-    std::vector<VkFence> inFlightFences;
     uint32_t currentFrame = 0;
-
-    bool framebufferResized = false;
 
     void initWindow() {
     }
@@ -142,8 +131,6 @@ private:
         createGraphicsPipeline();
         createCommandPool();
         createIndexBuffer();
-        createCommandBuffers();
-        createSyncObjects();
     }
 
 
@@ -375,20 +362,6 @@ private:
         throw std::runtime_error("failed to find suitable memory type!");
     }
 
-    void createCommandBuffers() {
-        commandBuffers.resize(MAX_FRAMES_IN_FLIGHT);
-
-        VkCommandBufferAllocateInfo allocInfo{};
-        allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        allocInfo.commandPool = commandPool;
-        allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        allocInfo.commandBufferCount = (uint32_t) commandBuffers.size();
-
-        if (vkAllocateCommandBuffers(device, &allocInfo, commandBuffers.data()) != VK_SUCCESS) {
-            throw std::runtime_error("failed to allocate command buffers!");
-        }
-    }
-
     void recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imageIndex) {
         VkCommandBufferBeginInfo beginInfo{};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -426,9 +399,6 @@ private:
         scissor.extent = context->swapChainExtent_;
         vkCmdSetScissor(commandBuffer, 0, 1, &scissor);            
 
-        VkBuffer vertexBuffers[] = {vertexBuffer};
-        VkDeviceSize offsets[] = {0};
-
         vkCmdBindIndexBuffer(commandBuffer, indexBuffer, 0, VK_INDEX_TYPE_UINT16);
 
         vkCmdDrawIndexed(commandBuffer, static_cast<uint32_t>(indices.size()), 1, 0, 0, 0);
@@ -440,88 +410,28 @@ private:
         }
     }
 
-    void createSyncObjects() {
-        imageAvailableSemaphores.resize(MAX_FRAMES_IN_FLIGHT);
-        renderFinishedSemaphores.resize(MAX_FRAMES_IN_FLIGHT);
-        inFlightFences.resize(MAX_FRAMES_IN_FLIGHT);
-
-        VkSemaphoreCreateInfo semaphoreInfo{};
-        semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-
-        VkFenceCreateInfo fenceInfo{};
-        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-
-        for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-            if (vkCreateSemaphore(device, &semaphoreInfo, nullptr, &imageAvailableSemaphores[i]) != VK_SUCCESS ||
-                vkCreateSemaphore(device, &semaphoreInfo, nullptr, &renderFinishedSemaphores[i]) != VK_SUCCESS ||
-                vkCreateFence(device, &fenceInfo, nullptr, &inFlightFences[i]) != VK_SUCCESS) {
-                throw std::runtime_error("failed to create synchronization objects for a frame!");
-            }
-        }
-    }
-
-
+    FrameDataShared sharedFrame;
     void drawFrame() {
-       
-        FrameData &frame = renderManager->frameData_[currentFrame];
-        
-        vkWaitForFences(device, 1, &frame.fence, VK_TRUE, UINT64_MAX);
 
-
+        FrameData &frame = frameData_[currentFrame];
+        if (vkWaitForFences(device, 1, &frame.fence, true,UINT64_MAX) == VK_ERROR_DEVICE_LOST) {
+            _assert_msg_(false, "Device lost in vkWaitForFences");
+        }
         frame.AcquireNextImage(context);
-
-      
-        uint32_t imageIndex = frame.curSwapchainImage;
-        if (!frame.hasAcquired) 
-            return;
         vkResetFences(device, 1, &frame.fence);
-
-
-        vkResetCommandBuffer(commandBuffers[currentFrame], /*VkCommandBufferResetFlagBits*/ 0);
-        recordCommandBuffer(commandBuffers[currentFrame], imageIndex);
-
-        VkSubmitInfo submitInfo{};
-        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-
-        VkSemaphore waitSemaphores[] = {imageAvailableSemaphores[currentFrame]};
-        VkPipelineStageFlags waitStages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
-        submitInfo.waitSemaphoreCount = 1;
-        submitInfo.pWaitSemaphores = waitSemaphores;
-        submitInfo.pWaitDstStageMask = waitStages;
-
-        submitInfo.commandBufferCount = 1;
-        submitInfo.pCommandBuffers = &commandBuffers[currentFrame];
-
-        VkSemaphore signalSemaphores[] = {renderFinishedSemaphores[currentFrame]};
-        submitInfo.signalSemaphoreCount = 1;
-        submitInfo.pSignalSemaphores = signalSemaphores;
-
-        if (vkQueueSubmit(graphicsQueue, 1, &submitInfo, inFlightFences[currentFrame]) != VK_SUCCESS) {
-            throw std::runtime_error("failed to submit draw command buffer!");
-        }
-
-        VkPresentInfoKHR presentInfo{};
-        presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-
-        presentInfo.waitSemaphoreCount = 1;
-        presentInfo.pWaitSemaphores = signalSemaphores;
-
-        VkSwapchainKHR swapChains[] = {swapChain};
-        presentInfo.swapchainCount = 1;
-        presentInfo.pSwapchains = swapChains;
-
-        presentInfo.pImageIndices = &imageIndex;
-
-        VkResult result = vkQueuePresentKHR(graphicsQueue, &presentInfo);
-
-        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || framebufferResized) {
-            framebufferResized = false;
-        } else if (result != VK_SUCCESS) {
-            throw std::runtime_error("failed to present swap chain image!");
-        }
-
-        currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+        uint32_t imageIndex = frame.curSwapchainImage;
+        VkCommandBuffer commandBuffer = frame.GetInitCmd(context);
+        recordCommandBuffer(commandBuffer, imageIndex);
+        
+        frame.Submit(context, FrameSubmitType::FinishFrame, sharedFrame);
+        frame.QueuePresent(context, sharedFrame);
+        
+        
+        //renderManager->BeginFrame(false, false);
+        //recordCommandBuffer(commandBuffers[currentFrame], imageIndex);
+//         renderManager->Finish();
+//         renderManager->Present();
+        
     }
 
     VkShaderModule createShaderModule(const std::vector<char>& code) {
@@ -540,9 +450,6 @@ private:
 
 
   
-
-
-
 
     QueueFamilyIndices findQueueFamilies(VkPhysicalDevice device) {
         QueueFamilyIndices indices;

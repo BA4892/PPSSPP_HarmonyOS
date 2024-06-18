@@ -2,6 +2,7 @@
 #include "Common/File/VFS/VFS.h"
 #include "Common/File/VFS/DirectoryReader.h"
 #include "Common/System/NativeApp.h"
+#include "Core/Config.h"
 #include "manager/plugin_manager.h"
 
 #include "ppsspp/Common/GPU/Vulkan/VulkanContext.h"
@@ -17,6 +18,7 @@ static bool  renderer_inited = false;
 static napi_value Add(napi_env env, napi_callback_info i) {
     if(renderer_inited)
         return nullptr;
+    g_Config.bRenderMultiThreading = false;
     graphicsContext->InitFromRenderThread((void *)PluginRender::window, 399, 333, 1, 0);
     VulkanContext *g_Vulkan = (VulkanContext *)graphicsContext->GetAPIContext();
     bool  exitRenderLoop  =false;
@@ -29,7 +31,7 @@ static napi_value Add(napi_env env, napi_callback_info i) {
             ERROR_LOG(G3D, "Failed to initialize graphics.");
             // Gonna be in a weird state here..
         }
-        app.run(g_Vulkan, draw);
+        app.run(*g_Vulkan, *draw);
         while (!exitRenderLoop) {
             {
                 std::lock_guard<std::mutex> renderGuard(renderLock);

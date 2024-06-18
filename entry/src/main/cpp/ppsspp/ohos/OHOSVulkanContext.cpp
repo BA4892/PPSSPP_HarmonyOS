@@ -100,7 +100,7 @@ bool OHOSVulkanContext::InitFromRenderThread(void *wnd, int desiredBackbufferSiz
         if (g_Config.iInflightFrames == 1) {
             useMultiThreading = false;
         }
-        draw_ = Draw::T3DCreateVulkanContext(g_Vulkan, true);
+        draw_ = Draw::T3DCreateVulkanContext(g_Vulkan, useMultiThreading);
         SetGPUBackend(GPUBackend::VULKAN);
         success = draw_->CreatePresets(); // Doesn't fail, we ship the compiler.
         _assert_msg_(success, "Failed to compile preset shaders");
