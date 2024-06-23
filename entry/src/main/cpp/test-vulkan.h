@@ -194,6 +194,20 @@ private:
     }
 
     void recordCommandBuffer(FrameData &frame, uint32_t imageIndex) {
+       
+    }
+
+    FrameDataShared sharedFrame;
+    void drawFrame() {
+
+        FrameData &frame = frameData_[currentFrame];
+        if (vkWaitForFences(device, 1, &frame.fence, true,UINT64_MAX) == VK_ERROR_DEVICE_LOST) {
+            _assert_msg_(false, "Device lost in vkWaitForFences");
+        }
+        frame.AcquireNextImage(context);
+        vkResetFences(device, 1, &frame.fence);
+        uint32_t imageIndex = frame.curSwapchainImage;
+
         VkCommandBuffer commandBuffer = frame.GetInitCmd(context);
         VkCommandBufferBeginInfo beginInfo{};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -220,8 +234,8 @@ private:
         VkViewport viewport{};
         viewport.x = 0.0f;
         viewport.y = 0.0f;
-        viewport.width = (float) context->swapChainExtent_.width;
-        viewport.height = (float) context->swapChainExtent_.height;
+        viewport.width = (float)context->swapChainExtent_.width;
+        viewport.height = (float)context->swapChainExtent_.height;
         viewport.minDepth = 0.0f;
         viewport.maxDepth = 1.0f;
         vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
@@ -229,7 +243,7 @@ private:
         VkRect2D scissor{};
         scissor.offset = {0, 0};
         scissor.extent = context->swapChainExtent_;
-        vkCmdSetScissor(commandBuffer, 0, 1, &scissor);            
+        vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
 
         vkCmdBindIndexBuffer(commandBuffer, indexBuffer, 0, VK_INDEX_TYPE_UINT16);
 
@@ -240,29 +254,9 @@ private:
         if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS) {
             throw std::runtime_error("failed to record command buffer!");
         }
-    }
-
-    FrameDataShared sharedFrame;
-    void drawFrame() {
-
-        FrameData &frame = frameData_[currentFrame];
-        if (vkWaitForFences(device, 1, &frame.fence, true,UINT64_MAX) == VK_ERROR_DEVICE_LOST) {
-            _assert_msg_(false, "Device lost in vkWaitForFences");
-        }
-        frame.AcquireNextImage(context);
-        vkResetFences(device, 1, &frame.fence);
-        uint32_t imageIndex = frame.curSwapchainImage;
-        
-        recordCommandBuffer(frame, imageIndex);
         
         frame.Submit(context, FrameSubmitType::FinishFrame, sharedFrame);
         frame.QueuePresent(context, sharedFrame);
-        
-        
-        //renderManager->BeginFrame(false, false);
-        //recordCommandBuffer(commandBuffers[currentFrame], imageIndex);
-//         renderManager->Finish();
-//         renderManager->Present();
         
     }
 
