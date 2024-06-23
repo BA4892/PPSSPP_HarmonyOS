@@ -413,6 +413,12 @@ public:
 	}
     // Swap chain extent
     VkExtent2D swapChainExtent_{};
+    struct FrameData {
+        FrameData() {}
+        VulkanDeleteList deleteList;
+        VulkanProfiler profiler;
+    };
+    FrameData frame_[MAX_INFLIGHT_FRAMES];
 
 private:
 	bool ChooseQueue();
@@ -477,12 +483,7 @@ private:
 
 	int inflightFrames_ = MAX_INFLIGHT_FRAMES;
 
-	struct FrameData {
-		FrameData() {}
-		VulkanDeleteList deleteList;
-		VulkanProfiler profiler;
-	};
-	FrameData frame_[MAX_INFLIGHT_FRAMES];
+
 	int curFrame_ = 0;
 
 	// At the end of the frame, this is copied into the frame's delete list, so it can be processed

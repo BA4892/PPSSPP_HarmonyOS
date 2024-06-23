@@ -232,7 +232,7 @@ public:
 	~VulkanRenderManager();
 
 	// Makes sure that the GPU has caught up enough that we can start writing buffers of this frame again.
-	void BeginFrame(bool enableProfiling, bool enableLogProfiler);
+	FrameData& BeginFrame(bool enableProfiling, bool enableLogProfiler);
 	// These can run on a different thread!
 	void Finish();
 	void Present();
