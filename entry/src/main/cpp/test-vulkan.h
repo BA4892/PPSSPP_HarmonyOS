@@ -559,32 +559,15 @@ private:
         void *data;
         vmaMapMemory(context->Allocator(), allocation, &data);
         memcpy(data, indices.data(), indices.size() * sizeof(uint32_t));
-//         vmaUnmapMemory(context->Allocator(), allocation);
+        vmaUnmapMemory(context->Allocator(), allocation);
     }
-    uint32_t findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties) {
-        VkPhysicalDeviceMemoryProperties memProperties;
-        vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memProperties);
 
-        for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
-            if ((typeFilter & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
-                return i;
-            }
-        }
-
-        throw std::runtime_error("failed to find suitable memory type!");
-    }
 
     FrameDataShared sharedFrame;
     VKRStep *curRenderStep_ = nullptr;
     void drawFrame() {
        
         FrameData &frame =  renderManager->BeginFrame(false, false);
-//         FrameData &frame = frameData_[currentFrame];
-//         if (vkWaitForFences(device, 1, &frame.fence, true, UINT64_MAX) == VK_ERROR_DEVICE_LOST) {
-//             _assert_msg_(false, "Device lost in vkWaitForFences");
-//         }
-//
-//         vkResetFences(device, 1, &frame.fence);
         
         BindFramebufferAsRenderTarget(nullptr, VKRRenderPassLoadAction::CLEAR, VKRRenderPassLoadAction::CLEAR, VKRRenderPassLoadAction::CLEAR, 0, 0, 0, "Test");
         BindPipeline(gp, PipelineFlags::NONE, gpdesc->pipelineLayout);
@@ -613,32 +596,6 @@ private:
 
     }
 
-
-    void Finish() {
-//         EndCurRenderStep();
-
-        // Let's do just a bit of cleanup on render commands now.
-        // TODO: Should look into removing this.
-//         for (auto &step : steps_) {
-//             if (step->stepType == VKRStepType::RENDER) {
-//                 CleanupRenderCommands(&step->commands);
-//             }
-//         }
-
-        int curFrame = context->GetCurFrame();
-        FrameData &frameData = frameData_[curFrame];
-
-//         if (!postInitBarrier_.empty()) {
-//             VkCommandBuffer buffer = frameData.GetInitCmd(vulkan_);
-//             postInitBarrier_.Flush(buffer);
-//         }
-
-//         VLOG("PUSH: Frame[%d]", curFrame);
-        VKRRenderThreadTask *task = new VKRRenderThreadTask(VKRRunType::SUBMIT);
-        task->frame = curFrame;
-       
-
-    }
     
     void DrawIndexed(int descSetIndex, int numUboOffsets, const uint32_t *uboOffsets, VkBuffer vbuffer, int voffset,
                      VkBuffer ibuffer, int ioffset, int count, int numInstances) {
