@@ -2,6 +2,7 @@
 #include "Common/File/VFS/VFS.h"
 #include "Common/File/VFS/DirectoryReader.h"
 #include "Common/System/NativeApp.h"
+#include "Common/Input/InputState.h"
 #include "Core/Config.h"
 #include "manager/plugin_manager.h"
 
@@ -9,12 +10,16 @@
 #include "ppsspp/ohos/OHOSVulkanContext.h"
 #include "napi/native_api.h"
 #include "test-vulkan.h"
-static std::mutex renderLock;
+#include "ppsspp/ohos/app-ohos.h"
 
+static std::mutex renderLock;
+static std::mutex frameCommandLock;
 static  OHOSVulkanContext* graphicsContext;
 
 static test::HelloTriangleApplication app;
 static bool  renderer_inited = false;
+
+
 static napi_value Add(napi_env env, napi_callback_info i) {
     if(renderer_inited)
         return nullptr;
@@ -36,8 +41,11 @@ static napi_value Add(napi_env env, napi_callback_info i) {
             {
                 std::lock_guard<std::mutex> renderGuard(renderLock);
           
-                //NativeFrame(graphicsContext);
-                app.mainLoop();
+                NativeFrame(graphicsContext);
+//                 {
+//                     std::lock_guard<std::mutex> guard(frameCommandLock);
+//                     ProcessFrameCommands(env);
+//                 }
             }
         }
     }
@@ -49,6 +57,30 @@ static napi_value Add(napi_env env, napi_callback_info i) {
     return sum;
 }
 // XComponent在创建Suface时的回调函数
+
+// static void ProcessFrameCommands(JNIEnv *env) {
+//     while (!frameCommands.empty()) {
+//         FrameCommand frameCmd;
+//         frameCmd = frameCommands.front();
+//         frameCommands.pop();
+//
+//         INFO_LOG(SYSTEM, "frameCommand '%s' '%s'", frameCmd.command.c_str(), frameCmd.params.c_str());
+//
+//         jstring cmd = env->NewStringUTF(frameCmd.command.c_str());
+//         jstring param = env->NewStringUTF(frameCmd.params.c_str());
+//         env->CallVoidMethod(nativeActivity, postCommand, cmd, param);
+//         env->DeleteLocalRef(cmd);
+//         env->DeleteLocalRef(param);
+//     }
+// }
+void touchHandle(float x, float y, int code, int pointerId){
+    TouchInput touch;
+    touch.id = pointerId;
+    touch.x = x * g_display.dpi_scale_x;
+    touch.y = y * g_display.dpi_scale_y;
+    touch.flags = code;
+    NativeTouch(touch);
+}
 
 
 

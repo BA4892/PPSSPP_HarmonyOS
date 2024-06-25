@@ -12,6 +12,7 @@
 #include "TestVulkanQueueRunner.h"
 
 
+
 namespace test {
 #include <ace/xcomponent/native_interface_xcomponent.h>
 #include <native_window/external_window.h>
@@ -24,9 +25,11 @@ namespace test {
 #include <array>
 #include <optional>
 
-
+struct UniformBufferObject {
+    Lin::Matrix4x4 WorldViewProj;
+};
 const std::vector<uint16_t> indices = {
-    0, 1, 2, 2, 3, 0
+    0, 1, 2, 2, 1, 0
 };
 static const char * vsCol = R"(#version 450
 #extension GL_ARB_separate_shader_objects : enable
@@ -47,34 +50,44 @@ void main() {
 
 static const char *vsCol2 = R"(
 #version 450
+#extension GL_ARB_separate_shader_objects : enable
+#extension GL_ARB_shading_language_420pack : enable
 
-layout(location = 0) out vec3 fragColor;
+layout (std140, set = 0, binding = 0) uniform bufferVals {
+	mat4 WorldViewProj;
+	vec2 TintSaturation;
+} myBufferVals;
 
-vec2 positions[3] = vec2[](
-    vec2(0.0, -0.5),
+
+layout(location = 0) out vec4 outColor;
+
+vec2 positions[4] = vec2[](
+    vec2(-0.5, -0.5),
+    vec2(0.5, -0.5),
     vec2(0.5, 0.5),
     vec2(-0.5, 0.5)
 );
 
-vec3 colors[3] = vec3[](
-    vec3(1.0, 0.0, 0.0),
-    vec3(0.0, 1.0, 0.0),
-    vec3(0.0, 0.0, 1.0)
+vec4 colors[4] = vec4[](
+    vec4(1.0, 0.0, 0.0, 1.0),
+    vec4(0.0, 1.0, 0.0, 1.0),
+    vec4(0.0, 0.0, 1.0, 1.0),
+    vec4(1.0, 1.0, 1.0, 1.0)
 );
 
 void main() {
     gl_Position = vec4(positions[gl_VertexIndex], 0.0, 1.0);
-    fragColor = colors[gl_VertexIndex];
+    outColor = colors[gl_VertexIndex];
 }
 )";
 static const char * fsCol2= R"(
 #version 450
 
-layout(location = 0) in vec3 fragColor;
+layout(location = 0) in vec4 fragColor;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    outColor = vec4(fragColor, 1.0);
+    outColor = fragColor;
 }
 )";
 class HelloTriangleApplication {
@@ -124,6 +137,9 @@ private:
     VkPipeline graphicsPipeline;
     VKRGraphicsPipeline* gp;
     VkBuffer indexBuffer;
+    
+    VkBuffer ubo;
+    void *uboPtr;
 
     uint32_t currentFrame = 0;
 
@@ -218,6 +234,8 @@ private:
     void createIndexBuffer() {
         VkDeviceSize bufferSize = sizeof(indices[0]) * indices.size();
         createBuffer(bufferSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indexBuffer);
+        createUboBuffer(bufferSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, ubo);
+       
     }
     void createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer& buffer) {
         VkBufferCreateInfo bufferInfo{};
@@ -233,7 +251,23 @@ private:
         void *data;
         vmaMapMemory(context->Allocator(), allocation, &data);
         memcpy(data, indices.data(), indices.size() * sizeof(uint32_t));
-//         vmaUnmapMemory(context->Allocator(), allocation);
+        //vmaUnmapMemory(context->Allocator(), allocation);
+    }
+
+    void createUboBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer &buffer) {
+        VkBufferCreateInfo bufferInfo{};
+        bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bufferInfo.size = size;
+        bufferInfo.usage = usage;
+        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VmaAllocationInfo allocInfo1{};
+        VmaAllocation allocation;
+        VmaAllocationCreateInfo allocCreateInfo{};
+        allocCreateInfo.usage = VMA_MEMORY_USAGE_GPU_TO_CPU;
+        vmaCreateBuffer(context->Allocator(), &bufferInfo, &allocCreateInfo, &buffer, &allocation, &allocInfo1);
+        vmaMapMemory(context->Allocator(), allocation, &uboPtr);
+//         memcpy(uboPtr, indices.data(), indices.size() * sizeof(uint32_t));
+        // vmaUnmapMemory(context->Allocator(), allocation);
     }
 
 

@@ -18,11 +18,10 @@
 #include <js_native_api.h>
 #include <js_native_api_types.h>
 #include <hilog/log.h>
-
 #include "plugin_render.h"
 #include "../manager/plugin_manager.h"
 #include "../commons/common.h"
-
+#include "ppsspp/ohos/app-ohos.h"
 std::unordered_map<std::string, PluginRender *> PluginRender::m_instance;
 OH_NativeXComponent_Callback PluginRender::m_callback;
 void* PluginRender::window;
@@ -117,7 +116,20 @@ void DispatchTouchEventCB(OH_NativeXComponent *component, void *window)
             "DispatchTouchEventCB: Unable to get XComponent id");
         return;
     }
-
+    OH_NativeXComponent_TouchEvent touchEvent;
+    OH_NativeXComponent_GetTouchEvent(component,window,&touchEvent);
+    int code = 0;
+    switch (touchEvent.type) { 
+        case OH_NATIVEXCOMPONENT_DOWN:
+        code =2;
+        break;
+        case OH_NATIVEXCOMPONENT_UP:
+        code = 4;
+        case OH_NATIVEXCOMPONENT_MOVE:
+        code =1;
+        
+    }
+    touchHandle(touchEvent.x, touchEvent.y, code, 0);
     std::string id(idStr);
     PluginRender *render = PluginRender::GetInstance(id);
     if (nullptr != render) {
