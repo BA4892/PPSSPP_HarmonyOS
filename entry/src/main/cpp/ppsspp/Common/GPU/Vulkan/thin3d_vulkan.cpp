@@ -200,6 +200,8 @@ public:
 		}
 	}
 	Promise<VkShaderModule> *Get() const { return module_; }
+    void *GetModule() const { return module_; }
+    
 	ShaderStage GetStage() const override {
 		return stage_;
 	}

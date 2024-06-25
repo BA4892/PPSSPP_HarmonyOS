@@ -64,12 +64,15 @@ static napi_value Init(napi_env env, napi_value exports) {
     g_VFS.Register("", new DirectoryReader(Path("/data/storage/el1/bundle/entry/resources/resfile/assets")));
     NativeInit(1, &args[0], "/data/storage/el2/base/haps/entry/files", "/data/storage/el1/bundle/entry/resources/resfile", "/data/storage/el2/base/haps/entry/cache");
     OHOSVulkanContext *ctx = new OHOSVulkanContext();
+    
+ 
     if (!ctx->InitAPI()) {
         INFO_LOG(SYSTEM, "Failed to initialize Vulkan, switching to OpenGL");
     } else {
         graphicsContext = ctx;
     }
-    
+    app.init();
+
     PluginManager::GetInstance()->Export(env, exports);
     // 声明一个XComponent的Callback
 

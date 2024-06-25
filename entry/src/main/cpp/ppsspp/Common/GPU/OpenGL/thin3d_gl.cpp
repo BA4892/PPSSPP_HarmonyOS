@@ -220,7 +220,9 @@ public:
 		if (shader_)
 			render_->DeleteShader(shader_);
 	}
-
+    void* GetModule() const{
+        return nullptr;
+    }
 	bool Compile(GLRenderManager *render, ShaderLanguage language, const uint8_t *data, size_t dataSize);
 	GLRShader *GetShader() const {
 		return shader_;
