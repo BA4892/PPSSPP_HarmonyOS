@@ -882,6 +882,7 @@ add_library(Common STATIC
 	Common/LogManager.h
 	Common/LogReporting.cpp
 	Common/LogReporting.h
+	Common/MemArenaOHOS.cpp
 	Common/MemArenaAndroid.cpp
 	Common/MemArenaDarwin.cpp
 	Common/MemArenaPosix.cpp

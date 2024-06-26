@@ -1201,8 +1201,9 @@ void EmuScreen::update() {
 
 #ifndef _WIN32
 	const Bounds &bounds = screenManager()->getUIContext()->GetBounds();
-	PSP_CoreParameter().pixelWidth = g_display.pixel_xres * bounds.w / g_display.dp_xres;
-	PSP_CoreParameter().pixelHeight = g_display.pixel_yres * bounds.h / g_display.dp_yres;
+	
+    PSP_CoreParameter().pixelWidth = g_display.pixel_xres * bounds.w / g_display.dp_xres;
+    PSP_CoreParameter().pixelHeight = g_display.pixel_yres * bounds.h / g_display.dp_yres;
 #endif
 
 	if (!invalid_) {
@@ -1217,7 +1218,7 @@ void EmuScreen::update() {
 		errLoadingFile.append(err->T(errorMessage_.c_str()));
 
 		screenManager()->push(new PromptScreen(gamePath_, errLoadingFile, "OK", ""));
-		errorMessage_.clear();
+		errorMessage_.clear(); 
 		quit_ = true;
 		return;
 	}

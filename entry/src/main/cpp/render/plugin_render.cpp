@@ -121,15 +121,17 @@ void DispatchTouchEventCB(OH_NativeXComponent *component, void *window)
     int code = 0;
     switch (touchEvent.type) { 
         case OH_NATIVEXCOMPONENT_DOWN:
-        code =2;
+        code =1026;
         break;
         case OH_NATIVEXCOMPONENT_UP:
-        code = 4;
+        code = 1028;
+        break;
         case OH_NATIVEXCOMPONENT_MOVE:
-        code =1;
-        
+        code = 1025;
     }
-    touchHandle(touchEvent.x, touchEvent.y, code, 0);
+    if(code!=0){
+        touchHandle(touchEvent.x, touchEvent.y, code, 0);
+    }
     std::string id(idStr);
     PluginRender *render = PluginRender::GetInstance(id);
     if (nullptr != render) {

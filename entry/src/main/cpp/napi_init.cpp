@@ -4,6 +4,7 @@
 #include "Common/System/NativeApp.h"
 #include "Common/Input/InputState.h"
 #include "Core/Config.h"
+#include "ghc/filesystem.hpp"
 #include "manager/plugin_manager.h"
 
 #include "ppsspp/Common/GPU/Vulkan/VulkanContext.h"
@@ -11,6 +12,7 @@
 #include "napi/native_api.h"
 #include "test-vulkan.h"
 #include "ppsspp/ohos/app-ohos.h"
+#include "netdb.h"
 
 static std::mutex renderLock;
 static std::mutex frameCommandLock;
@@ -20,59 +22,89 @@ static test::HelloTriangleApplication app;
 static bool  renderer_inited = false;
 
 
-static napi_value Add(napi_env env, napi_callback_info i) {
-    if(renderer_inited)
-        return nullptr;
-    g_Config.bRenderMultiThreading = false;
-    graphicsContext->InitFromRenderThread((void *)PluginRender::window, 399, 333, 1, 0);
-    VulkanContext *g_Vulkan = (VulkanContext *)graphicsContext->GetAPIContext();
-    bool  exitRenderLoop  =false;
-    graphicsContext->ThreadStart();
-    renderer_inited = true;
- 
-    Draw::DrawContext* draw = graphicsContext->GetDrawContext();
+void RenderThreadFunc(OHOSVulkanContext* graphicsContext){
+    bool exitRenderLoop = false;
     if (!exitRenderLoop) {
         if (!NativeInitGraphics(graphicsContext)) {
             ERROR_LOG(G3D, "Failed to initialize graphics.");
             // Gonna be in a weird state here..
         }
-        app.run(*g_Vulkan, *draw);
         while (!exitRenderLoop) {
             {
                 std::lock_guard<std::mutex> renderGuard(renderLock);
-          
                 NativeFrame(graphicsContext);
-//                 {
-//                     std::lock_guard<std::mutex> guard(frameCommandLock);
-//                     ProcessFrameCommands(env);
-//                 }
+                //                 {
+                //                     std::lock_guard<std::mutex> guard(frameCommandLock);
+                //                     ProcessFrameCommands(env);
+                //                 }
             }
         }
     }
-        
+}
+struct BridgeCallbackInfo {
+    OHOSVulkanContext* context;
+    napi_async_work asyncWork;
+    napi_deferred deferred;
+    int result;
+};
+static napi_value Add(napi_env env, napi_callback_info i) {
+    if(renderer_inited)
+        return nullptr;
 
+    addrinfo hints = {0};
+    // TODO: Might be uses to lookup other values.
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_ADDRCONFIG;
+    hints.ai_protocol = 0;
+    hints.ai_family = AF_INET;
+      
+
+//
+//     addrinfo **res = nullptr;
+//     int result = getaddrinfo("baidu.com", "80", &hints, res);
+
+    INFO_LOG(G3D, "Starting Vulkan submission thread");
+    g_display.pixel_xres = 1170;
+    g_display.pixel_yres = 1170;
+    g_display.dp_xres = 1170;
+    g_display.dp_yres = 1170;
+    g_Config.bRenderMultiThreading = true;
+    graphicsContext->InitFromRenderThread((void *)PluginRender::window, 399, 333, 1, 0);
+    graphicsContext->ThreadStart();
+    renderer_inited = true;
+    napi_value resourceName;
+    napi_deferred deferred;
+    napi_value promise;
+    napi_create_promise(env, &deferred, &promise);
+    napi_create_string_latin1(env, "startConnection", NAPI_AUTO_LENGTH, &resourceName);
+    BridgeCallbackInfo* bridgeCallbackInfo = new BridgeCallbackInfo{
+        .context = graphicsContext,
+        .deferred = deferred
+    };
+    napi_create_async_work(
+        env, nullptr, resourceName,
+        [](napi_env env, void *data) {
+            BridgeCallbackInfo *info = (BridgeCallbackInfo *)data;
+            RenderThreadFunc(info->context);
+        },
+        [](napi_env env, napi_status status, void *data) {
+            BridgeCallbackInfo *info = (BridgeCallbackInfo *)data;
+            napi_delete_async_work(env, info->asyncWork);
+            delete info;
+            napi_value result;
+            napi_create_int32(env, info->result, &result);
+            napi_resolve_deferred(env, info->deferred, result);
+        },
+        (void *)bridgeCallbackInfo, &bridgeCallbackInfo->asyncWork);
+    // 将异步工作排队，等待 Node.js 事件循环处理
+    napi_queue_async_work(env, bridgeCallbackInfo->asyncWork);
+    
     napi_value sum;
     napi_create_double(env, 1 + 1, &sum);
 
     return sum;
 }
-// XComponent在创建Suface时的回调函数
 
-// static void ProcessFrameCommands(JNIEnv *env) {
-//     while (!frameCommands.empty()) {
-//         FrameCommand frameCmd;
-//         frameCmd = frameCommands.front();
-//         frameCommands.pop();
-//
-//         INFO_LOG(SYSTEM, "frameCommand '%s' '%s'", frameCmd.command.c_str(), frameCmd.params.c_str());
-//
-//         jstring cmd = env->NewStringUTF(frameCmd.command.c_str());
-//         jstring param = env->NewStringUTF(frameCmd.params.c_str());
-//         env->CallVoidMethod(nativeActivity, postCommand, cmd, param);
-//         env->DeleteLocalRef(cmd);
-//         env->DeleteLocalRef(param);
-//     }
-// }
 void touchHandle(float x, float y, int code, int pointerId){
     TouchInput touch;
     touch.id = pointerId;
@@ -82,7 +114,7 @@ void touchHandle(float x, float y, int code, int pointerId){
     NativeTouch(touch);
 }
 
-
+namespace fs = std::filesystem;
 
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
@@ -105,6 +137,15 @@ static napi_value Init(napi_env env, napi_value exports) {
     }
     app.init();
 
+//     try {
+//         // 创建目标目录（如果不存在）
+//         fs::rename("/data/storage/el1/bundle/entry/resources/resfile/iso/PSP_Sangokushi.iso",
+//                    "data/storage/el2/base/haps/entry/files/PSP_Sangokushi.iso");
+//         INFO_LOG(G3D, "文件移动成功");
+//     } catch (fs::filesystem_error &e) {
+//         INFO_LOG(G3D, "文件移动失败");
+//     }
+//  
     PluginManager::GetInstance()->Export(env, exports);
     // 声明一个XComponent的Callback
 

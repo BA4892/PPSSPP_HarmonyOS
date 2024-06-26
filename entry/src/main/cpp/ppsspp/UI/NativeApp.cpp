@@ -462,8 +462,8 @@ void NativeInit(int argc, const char *argv[], const char *savegame_dir, const ch
 		CreateSysDirectories();
 	}
 #elif PPSSPP_PLATFORM(OHOS)
+   
     g_Config.defaultCurrentDirectory = g_Config.internalDataDirectory;
-    g_Config.defaultCurrentDirectory.clear();
     g_Config.flash0Directory = Path(external_dir) / "flash0";
     Path memstickDirFile = g_Config.internalDataDirectory / "memstick_dir.txt";
     if (File::Exists(memstickDirFile)) {
@@ -486,6 +486,10 @@ void NativeInit(int argc, const char *argv[], const char *savegame_dir, const ch
     } else {
         INFO_LOG(SYSTEM, "No memstick directory file found (tried to open '%s')", memstickDirFile.c_str());
     }
+    
+
+    Path memstickPath("/data/storage/el1/bundle/entry/resources/resfile/");
+    g_Config.memStickDirectory = g_Config.internalDataDirectory;
 
     // Attempt to create directories after reading the path.
     if (!System_GetPropertyBool(SYSPROP_ANDROID_SCOPED_STORAGE)) {
@@ -1083,7 +1087,7 @@ static Matrix4x4 ComputeOrthoMatrix(float xres, float yres) {
 
 	// Compensate for rotated display if needed.
 	if (g_display.rotation != DisplayRotation::ROTATE_0) {
-		ortho = ortho * g_display.rot_matrix;
+// 		ortho = ortho * g_display.rot_matrix;
 	}
 	return ortho;
 }
@@ -1092,8 +1096,8 @@ static void SendMouseDeltaAxis();
 
 void NativeFrame(GraphicsContext *graphicsContext) {
 	PROFILE_END_FRAME();
-
-	// This can only be accessed from Windows currently, and causes linking errors with headless etc.
+    uiContext->SetBounds(Bounds(0, 0, 1170, 1170));
+    // This can only be accessed from Windows currently, and causes linking errors with headless etc.
 	if (g_restartGraphics == 1) {
 		// Used for debugging only.
 		NativeShutdownGraphics();
@@ -1156,7 +1160,7 @@ void NativeFrame(GraphicsContext *graphicsContext) {
 
 	// Apply the UIContext bounds as a 2D transformation matrix.
 	// TODO: This should be moved into the draw context...
-	Matrix4x4 ortho = ComputeOrthoMatrix(1200, 960);
+	Matrix4x4 ortho = ComputeOrthoMatrix(1170, 1170);
 
 	Draw::DebugFlags debugFlags = Draw::DebugFlags::NONE;
 	if ((DebugOverlay)g_Config.iDebugOverlay == DebugOverlay::GPU_PROFILE)
@@ -1166,13 +1170,13 @@ void NativeFrame(GraphicsContext *graphicsContext) {
 
 	g_frameTiming.Reset(g_draw);
 
-	g_draw->BeginFrame(debugFlags);
+ 	g_draw->BeginFrame(debugFlags);
 
 	ui_draw2d.PushDrawMatrix(ortho);
 
 	g_screenManager->getUIContext()->SetTintSaturation(g_Config.fUITint, g_Config.fUISaturation);
-
-	// All actual rendering happen in here.
+    
+    // All actual rendering happen in here.
 	ScreenRenderFlags renderFlags = g_screenManager->render();
 	if (g_screenManager->getUIContext()->Text()) {
 		g_screenManager->getUIContext()->Text()->OncePerFrame();

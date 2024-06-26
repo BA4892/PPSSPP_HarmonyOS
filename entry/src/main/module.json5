@@ -12,6 +12,19 @@
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
+    "requestPermissions": [  {
+      "name" : "ohos.permission.INTERNET",
+      "usedScene": {
+        "abilities": [
+          "FormAbility"
+        ],
+        "when":"inuse"
+      }
+    },
+      {
+        "name": "ohos.permission.GET_NETWORK_INFO"
+      }
+    ],
     "abilities": [
       {
         "name": "EntryAbility",
