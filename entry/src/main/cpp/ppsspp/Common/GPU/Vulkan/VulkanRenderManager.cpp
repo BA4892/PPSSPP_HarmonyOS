@@ -99,8 +99,7 @@ bool VKRGraphicsPipeline::Create(VulkanContext *vulkan, VkRenderPass compatibleR
 	pipe.pRasterizationState = &desc->rs;
 
 	VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
-   
-    ms.rasterizationSamples = multisample ? sampleCount : VK_SAMPLE_COUNT_1_BIT;
+	ms.rasterizationSamples = multisample ? sampleCount : VK_SAMPLE_COUNT_1_BIT;
 	if (multisample && (flags_ & PipelineFlags::USES_DISCARD)) {
 		// Extreme quality
 		ms.sampleShadingEnable = true;
@@ -613,7 +612,7 @@ void VulkanRenderManager::PollPresentTiming() {
 	}
 }
 
-FrameData& VulkanRenderManager::BeginFrame(bool enableProfiling, bool enableLogProfiler) {
+void VulkanRenderManager::BeginFrame(bool enableProfiling, bool enableLogProfiler) {
 	double frameBeginTime = time_now_d()
 	VLOG("BeginFrame");
 	VkDevice device = vulkan_->GetDevice();
@@ -750,7 +749,6 @@ FrameData& VulkanRenderManager::BeginFrame(bool enableProfiling, bool enableLogP
 		frameData.profile.timestampDescriptions.push_back("initCmd");
 		VkCommandBuffer initCmd = GetInitCmd();
 	}
-    return frameData;
 }
 
 VkCommandBuffer VulkanRenderManager::GetInitCmd() {

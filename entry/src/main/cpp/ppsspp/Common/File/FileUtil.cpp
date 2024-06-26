@@ -15,6 +15,7 @@
 // Official SVN repository and contact information can be found at
 // http://code.google.com/p/dolphin-emu/
 
+
 #if defined(_MSC_VER)
 #pragma warning(disable:4091)  // workaround bug in VS2015 headers
 #ifndef UNICODE
@@ -25,6 +26,8 @@
 #include "ppsspp_config.h"
 #if PPSSPP_PLATFORM(ANDROID)
 #include "android/jni/app-android.h"
+#else
+#include "File/DirListing.h"
 #endif
 #ifdef __MINGW32__
 #include <unistd.h>

@@ -500,7 +500,6 @@ class ShaderModule : public RefCountedObject {
 public:
 	ShaderModule() : RefCountedObject("ShaderModule") {}
 	virtual ShaderStage GetStage() const = 0;
-    virtual void* GetModule() const = 0;
 };
 
 class Pipeline : public RefCountedObject {
@@ -867,9 +866,6 @@ public:
 
 	// Total amount of frames rendered. Unaffected by game pause, so more robust than gpuStats.numFlips
 	virtual int GetFrameCount() = 0;
-    virtual void* GetRenderContext(){
-        return nullptr;
-    };
 
 	virtual std::string GetGpuProfileString() const {
 		return "";

@@ -1,6 +1,7 @@
 
 #include "Common/File/VFS/VFS.h"
 #include "Common/File/VFS/DirectoryReader.h"
+#include "Common/System/Display.h"
 #include "Common/System/NativeApp.h"
 #include "Common/Input/InputState.h"
 #include "Core/Config.h"
@@ -10,7 +11,6 @@
 #include "ppsspp/Common/GPU/Vulkan/VulkanContext.h"
 #include "ppsspp/ohos/OHOSVulkanContext.h"
 #include "napi/native_api.h"
-#include "test-vulkan.h"
 #include "ppsspp/ohos/app-ohos.h"
 #include "netdb.h"
 
@@ -18,7 +18,6 @@ static std::mutex renderLock;
 static std::mutex frameCommandLock;
 static  OHOSVulkanContext* graphicsContext;
 
-static test::HelloTriangleApplication app;
 static bool  renderer_inited = false;
 
 
@@ -135,17 +134,6 @@ static napi_value Init(napi_env env, napi_value exports) {
     } else {
         graphicsContext = ctx;
     }
-    app.init();
-
-//     try {
-//         // 创建目标目录（如果不存在）
-//         fs::rename("/data/storage/el1/bundle/entry/resources/resfile/iso/PSP_Sangokushi.iso",
-//                    "data/storage/el2/base/haps/entry/files/PSP_Sangokushi.iso");
-//         INFO_LOG(G3D, "文件移动成功");
-//     } catch (fs::filesystem_error &e) {
-//         INFO_LOG(G3D, "文件移动失败");
-//     }
-//  
     PluginManager::GetInstance()->Export(env, exports);
     // 声明一个XComponent的Callback
 

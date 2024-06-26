@@ -200,8 +200,6 @@ public:
 		}
 	}
 	Promise<VkShaderModule> *Get() const { return module_; }
-    void *GetModule() const { return module_; }
-    
 	ShaderStage GetStage() const override {
 		return stage_;
 	}
@@ -381,7 +379,7 @@ class VKContext : public DrawContext {
 public:
 	VKContext(VulkanContext *vulkan, bool useRenderThread);
 	~VKContext();
-    
+
 	BackendState GetCurrentBackendState() const override {
 		return BackendState{
 			(u32)renderManager_.GetNumSteps(),
@@ -393,9 +391,7 @@ public:
 	void Wait() override {
 		vkDeviceWaitIdle(vulkan_->GetDevice());
 	}
-    void* GetRenderContext() override {
-        return &renderManager_;
-    }
+
 	const DeviceCaps &GetDeviceCaps() const override {
 		return caps_;
 	}
@@ -561,13 +557,12 @@ public:
 		return renderManager_.GetGpuProfileString();
 	}
 
-    VulkanRenderManager renderManager_;
-
 private:
 	VulkanTexture *GetNullTexture();
 	VulkanContext *vulkan_ = nullptr;
 
 	int frameCount_ = 0;
+	VulkanRenderManager renderManager_;
 
 	VulkanTexture *nullTexture_ = nullptr;
 
@@ -944,7 +939,6 @@ VKContext::VKContext(VulkanContext *vulkan, bool useRenderThread)
 	case VULKAN_VENDOR_INTEL: caps_.vendor = GPUVendor::VENDOR_INTEL; break;
 	case VULKAN_VENDOR_APPLE: caps_.vendor = GPUVendor::VENDOR_APPLE; break;
 	case VULKAN_VENDOR_MESA: caps_.vendor = GPUVendor::VENDOR_MESA; break;
-	case VULKAN_VENDOR_MALANG: caps_.vendor = GPUVendor::VENDOR_ARM; break;
 	default:
 		WARN_LOG(G3D, "Unknown vendor ID %08x", deviceProps.vendorID);
 		caps_.vendor = GPUVendor::VENDOR_UNKNOWN;
