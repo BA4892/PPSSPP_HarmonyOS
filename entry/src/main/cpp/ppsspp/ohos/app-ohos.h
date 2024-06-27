@@ -12,7 +12,7 @@
 #include <ace/xcomponent/native_interface_xcomponent.h>
 
 napi_value Native_Init(napi_env env, napi_callback_info info);
-
+void VulkanRender(napi_env env, void *window);
 void touchHandle(float x, float y, int code, int pointerId);
 
 bool OpenGL_displayInit(void * window);

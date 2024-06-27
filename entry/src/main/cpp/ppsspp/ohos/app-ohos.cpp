@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "app-ohos.h"
+#include "File/VFS/DirectoryReader.h"
 #include "OHOSGraphicsContext.h"
 #include <sstream>
 #include <queue>
@@ -15,6 +16,7 @@
 #include <thread>
 #include <atomic>
 
+#include "System/Display.h"
 #include "ohos/ohos-log.h"
 
 #include "Common/Log.h"
@@ -46,6 +48,9 @@
 #include "Common/Log.h"
 #include "ohos/OHOSOpenGLContext.h"
 #include "ohos/OHOSVulkanContext.h"
+
+// Need to use raw Android logging before NativeInit.
+#define EARLY_LOG(...)  Hi(H, "PPSSPP", __VA_ARGS__)
 
 bool useCPUThread = true;
 
@@ -87,7 +92,7 @@ static int optimalFramesPerBuffer = 0;
 static int optimalSampleRate = 0;
 static int sampleRate = 0;
 static int framesPerBuffer = 0;
-static int androidVersion;
+static int apiVersion;
 static int deviceType;
 
 // Should only be used for display detection during startup (for config defaults etc)
@@ -220,6 +225,90 @@ static void EmuThreadStart() {
 	emuThread = std::thread(&EmuThreadFunc);
 }
 
+// touch handle
+void touchHandle(float x, float y, int code, int pointerId){
+    TouchInput touch;
+    touch.id = pointerId;
+    touch.x = x * g_display.dpi_scale_x;
+    touch.y = y * g_display.dpi_scale_y;
+    touch.flags = code;
+    NativeTouch(touch);
+}
+
+
+
+
+struct BridgeCallbackInfo {
+    OHOSGraphicsContext* context;
+    napi_async_work asyncWork;
+    napi_deferred deferred;
+    int result;
+};
+
+void RenderThreadFunc(OHOSGraphicsContext* graphicsContext){
+    bool exitRenderLoop = false;
+    if (!exitRenderLoop) {
+        if (!NativeInitGraphics(graphicsContext)) {
+            ERROR_LOG(G3D, "Failed to initialize graphics.");
+            // Gonna be in a weird state here..
+        }
+        while (!exitRenderLoop) {
+            {
+                std::lock_guard<std::mutex> renderGuard(renderLock);
+                  NativeFrame(graphicsContext);
+                //                 {
+                //                     std::lock_guard<std::mutex> guard(frameCommandLock);
+                //                     ProcessFrameCommands(env);
+                //                 }
+            }
+        }
+    }
+}
+
+void VulkanRender(napi_env env,  void * window) {
+    if(renderer_inited)
+        return ;
+    INFO_LOG(G3D, "Starting Vulkan submission thread");
+    g_display.pixel_xres = 1170;
+    g_display.pixel_yres = 1170;
+    g_display.dp_xres = 1170;
+    g_display.dp_yres = 1170;
+    g_Config.bRenderMultiThreading = true;
+    graphicsContext->InitFromRenderThread(window, 399, 333, 1, 0);
+    graphicsContext->ThreadStart();
+    renderer_inited = true;
+    napi_value resourceName;
+    napi_deferred deferred;
+    napi_value promise;
+    napi_create_promise(env, &deferred, &promise);
+    napi_create_string_latin1(env, "startConnection", NAPI_AUTO_LENGTH, &resourceName);
+    BridgeCallbackInfo* bridgeCallbackInfo = new BridgeCallbackInfo{
+        .context = graphicsContext,
+        .deferred = deferred
+    };
+    napi_create_async_work(
+        env, nullptr, resourceName,
+        [](napi_env env, void *data) {
+            BridgeCallbackInfo *info = (BridgeCallbackInfo *)data;
+            RenderThreadFunc(info->context);
+        },
+        [](napi_env env, napi_status status, void *data) {
+            BridgeCallbackInfo *info = (BridgeCallbackInfo *)data;
+            napi_delete_async_work(env, info->asyncWork);
+            delete info;
+            napi_value result;
+            napi_create_int32(env, info->result, &result);
+            napi_resolve_deferred(env, info->deferred, result);
+        },
+        (void *)bridgeCallbackInfo, &bridgeCallbackInfo->asyncWork);
+    // 将异步工作排队，等待 Node.js 事件循环处理
+    napi_queue_async_work(env, bridgeCallbackInfo->asyncWork);
+    return;
+}
+
+
+
+
 // Call EmuThreadStop first, then keep running the GPU (or eat commands)
 // as long as emuThreadState isn't STOPPED and/or there are still things queued up.
 // Only after that, call EmuThreadJoin.
@@ -239,7 +328,7 @@ static void PushCommand(std::string cmd, std::string param) {
 	frameCommands.push(FrameCommand(cmd, param));
 }
 
-// Android implementation of callbacks to the Java part of the app
+// OHOS implementation of callbacks to the ArkTs part of the app
 void System_Toast(const char *text) {
 	PushCommand("toast", text);
 }
@@ -287,7 +376,7 @@ std::vector<std::string> System_GetPropertyStringVec(SystemProperty prop) {
 int64_t System_GetPropertyInt(SystemProperty prop) {
     switch (prop) {
     case SYSPROP_SYSTEMVERSION:
-        return androidVersion;
+        return apiVersion;
     case SYSPROP_DEVICE_TYPE:
         return deviceType;
     case SYSPROP_DISPLAY_XRES:
@@ -392,8 +481,7 @@ static void parse_args(std::vector<std::string> &args, const std::string value) 
 	}
 }
 
-// Need to use raw Android logging before NativeInit.
-#define EARLY_LOG(...)  __android_log_print(ANDROID_LOG_INFO, "PPSSPP", __VA_ARGS__)
+
 
 bool System_AudioRecordingIsAvailable() {
 	return true;
@@ -415,7 +503,7 @@ void System_AskForPermission(SystemPermission permission) {
 }
 
 PermissionStatus System_GetPermissionStatus(SystemPermission permission) {
-	if (androidVersion < 23) {
+	if (apiVersion < 23) {
 		return PERMISSION_STATUS_GRANTED;
 	} else {
 		return permissions[permission];
@@ -481,7 +569,6 @@ void getDesiredBackbufferSize(int &sz_x, int &sz_y) {
 }
 
 std::vector<std::string> System_GetCameraDeviceList() {
-	
 	std::vector<std::string> deviceListVector;
 	return deviceListVector;
 }
@@ -490,26 +577,72 @@ std::vector<std::string> System_GetCameraDeviceList() {
 
 napi_value Native_Init(napi_env env, napi_callback_info info)
 {
-    Path apkPath("/data/storage/el2/base/haps/entry/");
- 
+    
+    DEBUG_LOG(SYSTEM, "NativeApp.init() -- begin");
+    
+    std::lock_guard<std::mutex> guard(renderLock);
+	renderer_inited = false;
+	exitRenderLoop = false;
+	apiVersion = 12;
+	deviceType = DEVICE_TYPE_MOBILE;
+    
+    Path assetsPath("/data/storage/el1/bundle/entry/resources/resfile/assets");
+    g_VFS.Register("", new DirectoryReader(assetsPath));
+    systemName = "HarmonyOS Next";
+	langRegion = "CN";
+  	DEBUG_LOG(SYSTEM, "NativeApp.init(): device name: '%s'", systemName.c_str());
+    
+    std::string externalStorageDir = "/data/storage/el1/bundle/entry/resources/resfile";
+	std::string additionalStorageDirsString = "";
+	std::string externalFilesDir = "";
+	std::string nativeLibDir = "";
+
+	g_externalDir = externalStorageDir;
+	g_extFilesDir = externalFilesDir;
+	g_nativeLibDir = nativeLibDir;
     
     std::string user_data_path = "/data/storage/el2/base/haps/entry/files";
-    std::string externalStorageDir = "";
+   
+    if (user_data_path.size() > 0)
+        user_data_path += "/";
+    std::string shortcut_param = ""; 
     std::string cacheDir = "/data/storage/el2/base/haps/entry/cache";
+    
     std::string app_name;
     std::string app_nice_name;
     std::string version;
     bool landscape;
     NativeGetAppInfo(&app_name, &app_nice_name, &landscape, &version);
+    
+    
     std::vector<const char *> args;
+    std::vector<std::string> temp;
     args.push_back(app_name.c_str());
+    if (!shortcut_param.empty()) {
+		DEBUG_LOG(SYSTEM, "NativeInit shortcut param %s", shortcut_param.c_str());
+		parse_args(temp, shortcut_param);
+		for (const auto &arg : temp) {
+			args.push_back(arg.c_str());
+		}
+	}
     NativeInit((int)args.size(), &args[0], user_data_path.c_str(), externalStorageDir.c_str(), cacheDir.c_str());
+    // In debug mode, don't allow creating software Vulkan devices (reject by VulkanMaybeAvailable).
+	// Needed for #16931.
+    #ifdef NDEBUG
+        if (!VulkanMayBeAvailable()) {
+            // If VulkanLoader decided on no viable backend, let's force Vulkan off in release builds at least.
+            g_Config.iGPUBackend = 0;
+        }
+    #endif
+    // force vulkan 
+    g_Config.iGPUBackend = (int)GPUBackend::VULKAN;
+    // No need to use EARLY_LOG anymore.
     
     retry:
     	switch (g_Config.iGPUBackend) {
     	case (int)GPUBackend::OPENGL:
     		useCPUThread = true;
-    		INFO_LOG(SYSTEM, "NativeApp.init() -- creating OpenGL context (JavaGL)");
+    		INFO_LOG(SYSTEM, "NativeApp.init() -- creating OpenGL context (EGL)");
     		graphicsContext = new OHOSOpenGLGraphicsContext();
     		INFO_LOG(SYSTEM, "NativeApp.init() - launching emu thread");
     		EmuThreadStart();
@@ -536,10 +669,7 @@ napi_value Native_Init(napi_env env, napi_callback_info info)
     		g_Config.iGPUBackend = (int)GPUBackend::OPENGL;
     		goto retry;
     	}
-    
-    
     return nullptr;
-
 }
 
 bool OpenGL_displayInit(void * window){
@@ -709,8 +839,8 @@ void System_Notify(SystemNotification notification) {
 
 float System_GetPropertyFloat(SystemProperty prop) {
     switch (prop) {
-//     case SYSPROP_DISPLAY_REFRESH_RATE:
-//         return g_display.display_hz;
+    case SYSPROP_DISPLAY_REFRESH_RATE:
+        return g_display.display_hz;
     case SYSPROP_DISPLAY_SAFE_INSET_LEFT:
         return g_safeInsetLeft;
     case SYSPROP_DISPLAY_SAFE_INSET_RIGHT:
@@ -727,15 +857,7 @@ float System_GetPropertyFloat(SystemProperty prop) {
 bool System_GetPropertyBool(SystemProperty prop) {
     switch (prop) {
     case SYSPROP_SUPPORTS_PERMISSIONS:
-        if (androidVersion < 23) {
-            // 6.0 Marshmallow introduced run time permissions.
-            return false;
-        } else {
-            // It gets a bit complicated here. If scoped storage enforcement is on,
-            // we also don't need to request permissions. We'll have the access we request
-            // on a per-folder basis.
-            return !System_GetPropertyBool(SYSPROP_ANDROID_SCOPED_STORAGE);
-        }
+        return false;
     case SYSPROP_SUPPORTS_SUSTAINED_PERF_MODE:
         return sustainedPerfSupported; // 7.0 introduced sustained performance mode as an optional feature.
     case SYSPROP_HAS_TEXT_INPUT_DIALOG:
@@ -752,12 +874,12 @@ bool System_GetPropertyBool(SystemProperty prop) {
     case SYSPROP_HAS_FILE_BROWSER:
         // It's only really needed with scoped storage, but why not make it available
         // as far back as possible - works just fine.
-        return (androidVersion >= 19) && (deviceType != DEVICE_TYPE_VR); // when ACTION_OPEN_DOCUMENT was added
+        return (apiVersion >= 9) && (deviceType != DEVICE_TYPE_VR); // when ACTION_OPEN_DOCUMENT was added
     case SYSPROP_HAS_FOLDER_BROWSER:
         // Uses OPEN_DOCUMENT_TREE to let you select a folder.
         // Doesn't actually mean it's usable though, in many early versions of Android
         // this dialog is complete garbage and only lets you select subfolders of the Downloads folder.
-        return (androidVersion >= 21) && (deviceType != DEVICE_TYPE_VR); // when ACTION_OPEN_DOCUMENT_TREE was added
+        return (apiVersion >= 9) && (deviceType != DEVICE_TYPE_VR); // when ACTION_OPEN_DOCUMENT_TREE was added
     case SYSPROP_SUPPORTS_OPEN_FILE_IN_EDITOR:
         return false; // Update if we add support in FileUtil.cpp: OpenFileInEditor
     case SYSPROP_APP_GOLD:
@@ -769,24 +891,7 @@ bool System_GetPropertyBool(SystemProperty prop) {
     case SYSPROP_CAN_JIT:
         return true;
     case SYSPROP_ANDROID_SCOPED_STORAGE:
-        // We turn this on for Android 30+ (11) now that when we target Android 11+.
-        // Along with adding:
-        //   android:preserveLegacyExternalStorage="true"
-        // To the already requested:
-        //   android:requestLegacyExternalStorage="true"
-        //
-        // This will cause Android 11+ to still behave like Android 10 until the app
-        // is manually uninstalled. We can detect this state with
-        // Android_IsExternalStoragePreservedLegacy(), but most of the app will just see
-        // that scoped storage enforcement is disabled in this case.
-//         if (androidVersion >= 30) {
-//             // Here we do a check to see if we ended up in the preserveLegacyExternalStorage path.
-//             // That won't last if the user uninstalls/reinstalls though, but would preserve the user
-//             // experience for simple upgrades so maybe let's support it.
-//             return !Android_IsExternalStoragePreservedLegacy();
-//         } else {
-//             return false;
-//         }
+         return true;
     case SYSPROP_HAS_KEYBOARD:
         return deviceType != DEVICE_TYPE_VR;
     case SYSPROP_HAS_ACCELEROMETER:
