@@ -2,6 +2,7 @@
 
 #include "OHOSGraphicsContext.h"
 #include "Common/GPU/OpenGL/GLRenderManager.h"
+#include "GPU/OpenGL/GLFeatures.h"
 #include "Common/GPU/thin3d_create.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -15,7 +16,8 @@ public:
 	bool InitFromRenderThread(void *wnd, int desiredBackbufferSizeX, int desiredBackbufferSizeY, int backbufferFormat, int androidVersion) override;
 
 	void ShutdownFromRenderThread() override;
-    bool initializeEgl(void *wnd) override;
+    bool initializeEgl(void *wnd, int width, int height) override;
+    bool CreateEnvironment();
 	void Shutdown() override {}
 	void Resize() override {}
 

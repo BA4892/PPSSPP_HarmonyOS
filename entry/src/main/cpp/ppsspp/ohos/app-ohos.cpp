@@ -17,6 +17,7 @@
 #include <atomic>
 
 #include "System/Display.h"
+#include "TimeUtil.h"
 #include "ohos/ohos-log.h"
 
 #include "Common/Log.h"
@@ -174,19 +175,32 @@ void OHOSLogger::Log(const LogMessage &message)  {
 static OHOSGraphicsContext *graphicsContext;
 
 
+static void ProcessFrameCommands(napi_env env) {
+	while (!frameCommands.empty()) {
+		FrameCommand frameCmd;
+		frameCmd = frameCommands.front();
+		frameCommands.pop();
+		INFO_LOG(SYSTEM, "frameCommand '%s' '%s'", frameCmd.command.c_str(), frameCmd.params.c_str());
+// 		jstring cmd = env->NewStringUTF(frameCmd.command.c_str());
+// 		jstring param = env->NewStringUTF(frameCmd.params.c_str());
+// 		env->CallVoidMethod(nativeActivity, postCommand, cmd, param);
+// 		env->DeleteLocalRef(cmd);
+// 		env->DeleteLocalRef(param);
+	}
+}
 
 
 
 // Only used in OpenGL mode.
-static void EmuThreadFunc() {
+static void EmuThreadFunc(napi_env env) {
 	SetCurrentThreadName("EmuThread");
     INFO_LOG(SYSTEM, "Entering emu thread");
     // Wait for render loop to get started.
     INFO_LOG(SYSTEM, "Runloop: Waiting for displayInit...");
-    while (!graphicsContext || graphicsContext->GetState() == GraphicsContextState::PENDING) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    	// Check the state of the graphics context before we try to feed it into NativeInitGraphics.
+	while (!graphicsContext || graphicsContext->GetState() == GraphicsContextState::PENDING) {
+		sleep_ms(5);
+	}
+    // Check the state of the graphics context before we try to feed it into NativeInitGraphics.
     if (graphicsContext->GetState() != GraphicsContextState::INITIALIZED) {
         ERROR_LOG(G3D, "Failed to initialize the graphics context! %d", (int)graphicsContext->GetState());
         emuThreadState = (int)EmuThreadState::QUIT_REQUESTED;
@@ -209,6 +223,7 @@ static void EmuThreadFunc() {
             NativeFrame(graphicsContext);
         }
         std::lock_guard<std::mutex> guard(frameCommandLock);
+        ProcessFrameCommands(env);
     }
     
     INFO_LOG(SYSTEM, "QUIT_REQUESTED found, left EmuThreadFunc loop. Setting state to STOPPED.");
@@ -220,9 +235,9 @@ static void EmuThreadFunc() {
 }
 
 static void EmuThreadStart() {
-	INFO_LOG(SYSTEM, "EmuThreadStart");
-	emuThreadState = (int)EmuThreadState::START_REQUESTED;
-	emuThread = std::thread(&EmuThreadFunc);
+// 	INFO_LOG(SYSTEM, "EmuThreadStart");
+// 	emuThreadState = (int)EmuThreadState::START_REQUESTED;
+// 	emuThread = std::thread(&EmuThreadFunc);
 }
 
 // touch handle
@@ -238,31 +253,82 @@ void touchHandle(float x, float y, int code, int pointerId){
 
 
 
+
 struct BridgeCallbackInfo {
-    OHOSGraphicsContext* context;
+    napi_env env;
     napi_async_work asyncWork;
     napi_deferred deferred;
-    int result;
+    void* window;
 };
 
-void RenderThreadFunc(OHOSGraphicsContext* graphicsContext){
-    bool exitRenderLoop = false;
-    if (!exitRenderLoop) {
-        if (!NativeInitGraphics(graphicsContext)) {
-            ERROR_LOG(G3D, "Failed to initialize graphics.");
-            // Gonna be in a weird state here..
-        }
-        while (!exitRenderLoop) {
-            {
-                std::lock_guard<std::mutex> renderGuard(renderLock);
-                  NativeFrame(graphicsContext);
-                //                 {
-                //                     std::lock_guard<std::mutex> guard(frameCommandLock);
-                //                     ProcessFrameCommands(env);
-                //                 }
-            }
-        }
-    }
+void VulkanEmuThread(void *wnd, napi_env env){
+    SetCurrentThreadName("EmuThread");
+	if (!graphicsContext) {
+		ERROR_LOG(G3D, "runVulkanRenderLoop: Tried to enter without a created graphics context.");
+		renderLoopRunning = false;
+		exitRenderLoop = false;
+		return;
+	}
+	if (exitRenderLoop) {
+		WARN_LOG(G3D, "runVulkanRenderLoop: ExitRenderLoop requested at start, skipping the whole thing.");
+		renderLoopRunning = false;
+		exitRenderLoop = false;
+		return;
+	}
+	// This is up here to prevent race conditions, in case we pause during init.
+	renderLoopRunning = true;
+
+	WARN_LOG(G3D, "runVulkanRenderLoop. display_xres=%d display_yres=%d desiredBackbufferSizeX=%d desiredBackbufferSizeY=%d",
+		display_xres, display_yres, desiredBackbufferSizeX, desiredBackbufferSizeY);
+
+	if (!graphicsContext->InitFromRenderThread(wnd, desiredBackbufferSizeX, desiredBackbufferSizeY, backbuffer_format, apiVersion)) {
+		// On Android, if we get here, really no point in continuing.
+		// The UI is supposed to render on any device both on OpenGL and Vulkan. If either of those don't work
+		// on a device, we blacklist it. Hopefully we should have already failed in InitAPI anyway and reverted to GL back then.
+		ERROR_LOG(G3D, "Failed to initialize graphics context.");
+		System_Toast("Failed to initialize graphics context.");
+
+		delete graphicsContext;
+		graphicsContext = nullptr;
+		renderLoopRunning = false;
+		return;
+	}
+
+	if (!exitRenderLoop) {
+		if (!NativeInitGraphics(graphicsContext)) {
+			ERROR_LOG(G3D, "Failed to initialize graphics.");
+			// Gonna be in a weird state here..
+		}
+		graphicsContext->ThreadStart();
+		renderer_inited = true;
+
+		while (!exitRenderLoop) {
+			{
+				std::lock_guard<std::mutex> renderGuard(renderLock);
+				NativeFrame(graphicsContext);
+			}
+			{
+				std::lock_guard<std::mutex> guard(frameCommandLock);
+				ProcessFrameCommands(env);
+			}
+		}
+		INFO_LOG(G3D, "Leaving Vulkan main loop.");
+	} else {
+		INFO_LOG(G3D, "Not entering main loop.");
+	}
+
+	NativeShutdownGraphics();
+
+	renderer_inited = false;
+	graphicsContext->ThreadEnd();
+
+	// Shut the graphics context down to the same state it was in when we entered the render thread.
+	INFO_LOG(G3D, "Shutting down graphics context...");
+	graphicsContext->ShutdownFromRenderThread();
+	renderLoopRunning = false;
+	exitRenderLoop = false;
+
+	WARN_LOG(G3D, "Render loop function exited.");
 }
 
 void VulkanRender(napi_env env,  void * window) {
@@ -274,30 +340,32 @@ void VulkanRender(napi_env env,  void * window) {
     g_display.dp_xres = 1170;
     g_display.dp_yres = 1170;
     g_Config.bRenderMultiThreading = true;
-    graphicsContext->InitFromRenderThread(window, 399, 333, 1, 0);
-    graphicsContext->ThreadStart();
-    renderer_inited = true;
+    desiredBackbufferSizeX = 339;
+    desiredBackbufferSizeY = 333;
+    backbuffer_format = 1;
+    
     napi_value resourceName;
     napi_deferred deferred;
     napi_value promise;
     napi_create_promise(env, &deferred, &promise);
     napi_create_string_latin1(env, "startConnection", NAPI_AUTO_LENGTH, &resourceName);
     BridgeCallbackInfo* bridgeCallbackInfo = new BridgeCallbackInfo{
-        .context = graphicsContext,
-        .deferred = deferred
+        .env = env,
+        .deferred = deferred,
+        .window = window
     };
     napi_create_async_work(
         env, nullptr, resourceName,
         [](napi_env env, void *data) {
             BridgeCallbackInfo *info = (BridgeCallbackInfo *)data;
-            RenderThreadFunc(info->context);
+            VulkanEmuThread(info->window, info->env);
         },
         [](napi_env env, napi_status status, void *data) {
             BridgeCallbackInfo *info = (BridgeCallbackInfo *)data;
             napi_delete_async_work(env, info->asyncWork);
             delete info;
             napi_value result;
-            napi_create_int32(env, info->result, &result);
+            napi_create_int32(env, 1, &result);
             napi_resolve_deferred(env, info->deferred, result);
         },
         (void *)bridgeCallbackInfo, &bridgeCallbackInfo->asyncWork);
@@ -678,7 +746,7 @@ bool OpenGL_displayInit(void * window){
     bool firstStart = !renderer_inited;
     // We should be running on the render thread here.
     std::string errorMessage;
-    graphicsContext->initializeEgl(window);
+    graphicsContext->initializeEgl(window, 1170, 1170);
     
     if (renderer_inited) {
         // Would be really nice if we could get something on the GL thread immediately when shutting down,

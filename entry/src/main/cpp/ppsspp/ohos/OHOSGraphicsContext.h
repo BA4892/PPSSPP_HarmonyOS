@@ -30,7 +30,7 @@ public:
 	// Android (EGL, Vulkan) we do have all this info on the render thread.
 	virtual bool InitFromRenderThread(void *wnd, int desiredBackbufferSizeX, int desiredBackbufferSizeY, int backbufferFormat, int androidVersion) = 0;
 	virtual void BeginAndroidShutdown() {}
-    virtual bool initializeEgl(void *wnd) {}
+    virtual bool initializeEgl(void *wnd, int width, int height) {}
 	virtual GraphicsContextState GetState() const { return state_; }
 
 protected:

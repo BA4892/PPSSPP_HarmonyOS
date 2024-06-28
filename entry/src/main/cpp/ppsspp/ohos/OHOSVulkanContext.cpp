@@ -1,7 +1,4 @@
 #include "OHOSVulkanContext.h"
-#include "Common/System/Display.h"
-#include "Common/System/NativeApp.h"
-#include "Common/System/System.h"
 #include "Common/Log.h"
 #include "Common/GPU/Vulkan/VulkanContext.h"
 #include "Common/GPU/Vulkan/VulkanDebug.h"
