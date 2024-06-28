@@ -32,6 +32,7 @@ public:
 	virtual void BeginAndroidShutdown() {}
     virtual bool initializeEgl(void *wnd, int width, int height) {}
 	virtual GraphicsContextState GetState() const { return state_; }
+    virtual void SwapBuffers() {};
 
 protected:
 	GraphicsContextState state_ = GraphicsContextState::PENDING;

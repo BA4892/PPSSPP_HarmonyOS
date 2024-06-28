@@ -190,9 +190,8 @@ static void ProcessFrameCommands(napi_env env) {
 }
 
 
-
 // Only used in OpenGL mode.
-static void EmuThreadFunc(napi_env env) {
+static void EmuThreadFunc() {
 	SetCurrentThreadName("EmuThread");
     INFO_LOG(SYSTEM, "Entering emu thread");
     // Wait for render loop to get started.
@@ -223,7 +222,7 @@ static void EmuThreadFunc(napi_env env) {
             NativeFrame(graphicsContext);
         }
         std::lock_guard<std::mutex> guard(frameCommandLock);
-        ProcessFrameCommands(env);
+        //ProcessFrameCommands(env);
     }
     
     INFO_LOG(SYSTEM, "QUIT_REQUESTED found, left EmuThreadFunc loop. Setting state to STOPPED.");
@@ -235,9 +234,9 @@ static void EmuThreadFunc(napi_env env) {
 }
 
 static void EmuThreadStart() {
-// 	INFO_LOG(SYSTEM, "EmuThreadStart");
-// 	emuThreadState = (int)EmuThreadState::START_REQUESTED;
-// 	emuThread = std::thread(&EmuThreadFunc);
+	INFO_LOG(SYSTEM, "EmuThreadStart");
+	emuThreadState = (int)EmuThreadState::START_REQUESTED;
+	emuThread = std::thread(&EmuThreadFunc);
 }
 
 // touch handle
@@ -295,17 +294,21 @@ void VulkanEmuThread(void *wnd, napi_env env){
 	}
 
 	if (!exitRenderLoop) {
-		if (!NativeInitGraphics(graphicsContext)) {
-			ERROR_LOG(G3D, "Failed to initialize graphics.");
-			// Gonna be in a weird state here..
-		}
+        if (!useCPUThread && !NativeInitGraphics(graphicsContext)) {
+            ERROR_LOG(G3D, "Failed to initialize graphics.");
+            // Gonna be in a weird state here..
+        }
 		graphicsContext->ThreadStart();
 		renderer_inited = true;
-
 		while (!exitRenderLoop) {
 			{
 				std::lock_guard<std::mutex> renderGuard(renderLock);
-				NativeFrame(graphicsContext);
+                if(useCPUThread){
+                    graphicsContext->ThreadFrame();
+                    graphicsContext->SwapBuffers();
+                }else{
+				    NativeFrame(graphicsContext);
+                }
 			}
 			{
 				std::lock_guard<std::mutex> guard(frameCommandLock);
@@ -330,6 +333,8 @@ void VulkanEmuThread(void *wnd, napi_env env){
 
 	WARN_LOG(G3D, "Render loop function exited.");
 }
+
+
 
 void VulkanRender(napi_env env,  void * window) {
     if(renderer_inited)
@@ -703,7 +708,7 @@ napi_value Native_Init(napi_env env, napi_callback_info info)
         }
     #endif
     // force vulkan 
-    g_Config.iGPUBackend = (int)GPUBackend::VULKAN;
+    g_Config.iGPUBackend = (int)GPUBackend::OPENGL;
     // No need to use EARLY_LOG anymore.
     
     retry:
@@ -711,7 +716,7 @@ napi_value Native_Init(napi_env env, napi_callback_info info)
     	case (int)GPUBackend::OPENGL:
     		useCPUThread = true;
     		INFO_LOG(SYSTEM, "NativeApp.init() -- creating OpenGL context (EGL)");
-    		graphicsContext = new OHOSOpenGLGraphicsContext();
+    		graphicsContext = new OHOSOpenEGLGraphicsContext();
     		INFO_LOG(SYSTEM, "NativeApp.init() - launching emu thread");
     		EmuThreadStart();
     		break;
@@ -740,63 +745,7 @@ napi_value Native_Init(napi_env env, napi_callback_info info)
     return nullptr;
 }
 
-bool OpenGL_displayInit(void * window){
-    _assert_(useCPUThread);
-    INFO_LOG(G3D, "NativeApp.displayInit()");
-    bool firstStart = !renderer_inited;
-    // We should be running on the render thread here.
-    std::string errorMessage;
-    graphicsContext->initializeEgl(window, 1170, 1170);
-    
-    if (renderer_inited) {
-        // Would be really nice if we could get something on the GL thread immediately when shutting down,
-        // but the only mechanism for handling lost devices seems to be that onSurfaceCreated is called again,
-        // which ends up calling displayInit.
 
-        INFO_LOG(G3D, "NativeApp.displayInit() restoring");
-        EmuThreadStop("displayInit");
-        graphicsContext->BeginAndroidShutdown();
-        INFO_LOG(G3D, "BeginAndroidShutdown. Looping until emu thread done...");
-        // Skipping GL calls here because the old context is lost.
-        while (graphicsContext->ThreadFrame()) {
-            continue;
-        }
-        INFO_LOG(G3D, "Joining emu thread");
-        EmuThreadJoin();
-
-        graphicsContext->ThreadEnd();
-        graphicsContext->ShutdownFromRenderThread();
-
-        INFO_LOG(G3D, "Shut down both threads. Now let's bring it up again!");
-
-        if (!graphicsContext->InitFromRenderThread(window, 0, 0, 0, 0)) {
-            System_Toast("Graphics initialization failed. Quitting.");
-            return false;
-        }
-
-     
-        EmuThreadStart();
-
-        graphicsContext->ThreadStart();
-
-        INFO_LOG(G3D, "Restored.");
-    } else {
-        INFO_LOG(G3D, "NativeApp.displayInit() first time");
-        if (!graphicsContext || !graphicsContext->InitFromRenderThread(window, 0, 0, 0, 0)) {
-            System_Toast("Graphics initialization failed. Quitting.");
-            return false;
-        }
-
-       
-
-        graphicsContext->ThreadStart();
-        renderer_inited = true;
-    }
-    
-    System_PostUIMessage(UIMessage::RECREATE_VIEWS);
-    
-    return true;
-}
 
 void System_LaunchUrl(LaunchUrlType urlType, const char *url) {
     switch (urlType) {

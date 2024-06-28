@@ -7,10 +7,10 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
-class OHOSOpenGLGraphicsContext : public OHOSGraphicsContext {
+class OHOSOpenEGLGraphicsContext : public OHOSGraphicsContext {
 public:
-	OHOSOpenGLGraphicsContext();
-	~OHOSOpenGLGraphicsContext() { delete draw_; }
+	OHOSOpenEGLGraphicsContext();
+	~OHOSOpenEGLGraphicsContext() { delete draw_; }
 
 	// This performs the actual initialization,
 	bool InitFromRenderThread(void *wnd, int desiredBackbufferSizeX, int desiredBackbufferSizeY, int backbufferFormat, int androidVersion) override;
@@ -21,6 +21,9 @@ public:
 	void Shutdown() override {}
 	void Resize() override {}
 
+//     bool Initialized() override {
+// 		return draw_ != nullptr;
+// 	}
 	Draw::DrawContext *GetDrawContext() override {
 		return draw_;
 	}
@@ -45,7 +48,7 @@ public:
 		renderManager_->StopThread();
 	}
     
-    void swapBufferFrame();
+    void SwapBuffers() override;
 
 private:
     EGLNativeWindowType m_eglWindow;

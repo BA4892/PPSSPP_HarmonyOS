@@ -32,14 +32,14 @@ const EGLint ATTRIB_LIST[] = {
     EGL_NONE
 };
 
-OHOSOpenGLGraphicsContext::OHOSOpenGLGraphicsContext() {
+OHOSOpenEGLGraphicsContext::OHOSOpenEGLGraphicsContext() {
 	SetGPUBackend(GPUBackend::OPENGL);
 }
-void OHOSOpenGLGraphicsContext::swapBufferFrame(){
+void OHOSOpenEGLGraphicsContext::SwapBuffers(){
     eglSwapBuffers(m_eglDisplay, m_eglSurface);
 }
 
-bool OHOSOpenGLGraphicsContext::CreateEnvironment()
+bool OHOSOpenEGLGraphicsContext::CreateEnvironment()
 {
  
     m_eglSurface = eglCreateWindowSurface(m_eglDisplay, m_eglConfig, m_eglWindow, NULL);
@@ -61,7 +61,7 @@ bool OHOSOpenGLGraphicsContext::CreateEnvironment()
 }
 
 
-bool OHOSOpenGLGraphicsContext::initializeEgl(void *wnd, int width, int height){
+bool OHOSOpenEGLGraphicsContext::initializeEgl(void *wnd, int width, int height){
     INFO_LOG(G3D, "EglContextInit execute");
     if ((nullptr == wnd) || (0 >= width) || (0 >= height)) {
         INFO_LOG(G3D,  "EglContextInit: param error");
@@ -99,14 +99,16 @@ bool OHOSOpenGLGraphicsContext::initializeEgl(void *wnd, int width, int height){
     }
     return CreateEnvironment();
 }
-bool OHOSOpenGLGraphicsContext::InitFromRenderThread(void *wnd, int desiredBackbufferSizeX, int desiredBackbufferSizeY, int backbufferFormat, int androidVersion) {
-	INFO_LOG(G3D, "AndroidJavaEGLGraphicsContext::InitFromRenderThread");
+bool OHOSOpenEGLGraphicsContext::InitFromRenderThread(void *wnd, int desiredBackbufferSizeX, int desiredBackbufferSizeY, int backbufferFormat, int androidVersion) {
+	
+    initializeEgl(wnd, 1170, 1170);
+    
+    INFO_LOG(G3D, "OHOSOpenGLGraphicsContext::InitFromRenderThread");
 	if (!CheckGLExtensions()) {
 		ERROR_LOG(G3D, "CheckGLExtensions failed - not gonna attempt starting up.");
 		state_ = GraphicsContextState::FAILED_INIT;
 		return false;
 	}
-
 	// OpenGL handles rotated rendering in the driver.
 	g_display.rotation = DisplayRotation::ROTATE_0;
 	g_display.rot_matrix.setIdentity();
@@ -125,8 +127,8 @@ bool OHOSOpenGLGraphicsContext::InitFromRenderThread(void *wnd, int desiredBackb
 	return true;
 }
 
-void OHOSOpenGLGraphicsContext::ShutdownFromRenderThread() {
-	INFO_LOG(G3D, "AndroidJavaEGLGraphicsContext::Shutdown");
+void OHOSOpenEGLGraphicsContext::ShutdownFromRenderThread() {
+	INFO_LOG(G3D, "OHOSOpenGLGraphicsContext::Shutdown");
 	renderManager_ = nullptr;  // owned by draw_.
 	delete draw_;
 	draw_ = nullptr;
