@@ -724,7 +724,7 @@ add_library(Common STATIC
 	Common/GPU/OpenGL/GLDebugLog.h
 	Common/GPU/OpenGL/GLSLProgram.cpp
 	Common/GPU/OpenGL/GLSLProgram.h
-	Common/GPU/OpenGL/gl3stub.c
+	Common/GPU/OpenGL/gl3stub.cpp
 	Common/GPU/OpenGL/gl3stub.h
 	Common/GPU/OpenGL/GLFeatures.cpp
 	Common/GPU/OpenGL/GLFeatures.h

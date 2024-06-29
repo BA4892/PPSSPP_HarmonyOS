@@ -302,11 +302,12 @@ void VulkanEmuThread(void *wnd, napi_env env){
 		renderer_inited = true;
 		while (!exitRenderLoop) {
 			{
-				std::lock_guard<std::mutex> renderGuard(renderLock);
+
                 if(useCPUThread){
                     graphicsContext->ThreadFrame();
                     graphicsContext->SwapBuffers();
                 }else{
+                    std::lock_guard<std::mutex> renderGuard(renderLock);
 				    NativeFrame(graphicsContext);
                 }
 			}

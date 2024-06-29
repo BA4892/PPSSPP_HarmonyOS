@@ -5,6 +5,7 @@
 #include "Core/Config.h"
 #include "Core/ConfigValues.h"
 #include "Core/System.h"
+#include "GPU/OpenGL/GLFeatures.h"
 
 
 const int EGL_RED_SIZE_DEFAULT = 8;

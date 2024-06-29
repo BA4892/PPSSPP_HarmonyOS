@@ -48,11 +48,11 @@ void OnSurfaceCreatedCB(OH_NativeXComponent *component, void *window)
     uint64_t height;
     int32_t xSize = OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
     PluginRender::window = window;
-//     if ((OH_NATIVEXCOMPONENT_RESULT_SUCCESS == xSize) && (nullptr != render)) {
+    if ((OH_NATIVEXCOMPONENT_RESULT_SUCCESS == xSize) && (nullptr != render)) {
 //         if (render->m_eglCore->EglContextInit(window, width, height)) {
-//             render->m_eglCore->Background();
+// //             render->m_eglCore->Background();
 //         }
-//     }
+    }
 }
 
 void OnSurfaceChangedCB(OH_NativeXComponent *component, void *window)

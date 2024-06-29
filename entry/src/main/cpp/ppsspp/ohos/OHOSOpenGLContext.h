@@ -2,8 +2,8 @@
 
 #include "OHOSGraphicsContext.h"
 #include "Common/GPU/OpenGL/GLRenderManager.h"
-#include "GPU/OpenGL/GLFeatures.h"
 #include "Common/GPU/thin3d_create.h"
+
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
