@@ -9,7 +9,9 @@
 #include "Common/StringUtils.h"
 #include "Common/Log.h"
 #include "Common/Data/Encoding/Utf8.h"
-
+#if PPSSPP_PLATFORM(OHOS) 
+#include "Common/File/OHOSContentURI.h"
+#endif
 #if PPSSPP_PLATFORM(ANDROID)
 #include "android/jni/app-android.h"
 #endif
@@ -62,6 +64,12 @@ void Path::Init(std::string_view str) {
 			path_ = str;
 		}
 	#endif
+    #if PPSSPP_PLATFORM(OHOS)
+	} else if (startsWith(str, "file://")) {
+		// A normal file URI path.
+        type_ = PathType::FILE_URI;
+        path_ = str;
+	#endif  
 	} else {
 		type_ = PathType::NATIVE;
 		path_ = str;
@@ -86,14 +94,15 @@ void Path::Init(std::string_view str) {
 // converted to a wstring.
 Path Path::operator /(std::string_view subdir) const {
 	if (type_ == PathType::CONTENT_URI) {
-		#if PPSSPP_PLATFORM(ANDROID)
 		AndroidContentURI uri(path_);
-		return Path(uri.WithComponent(subdir).ToString());
-		#endif
+        return Path(uri.WithComponent(subdir).ToString());
 	}
-
+    if(type_ == PathType::FILE_URI){
+        OHOSContentURI uri(path_);
+        return Path(uri.WithComponent(subdir).ToString());
+    }
+    
 	// Direct string manipulation.
-
 	if (subdir.empty()) {
 		return Path(path_);
 	}
@@ -115,11 +124,13 @@ void Path::operator /=(std::string_view subdir) {
 
 Path Path::WithExtraExtension(std::string_view ext) const {
 	if (type_ == PathType::CONTENT_URI) {
-		#if PPSSPP_PLATFORM(ANDROID)
-		AndroidContentURI uri(path_);
-		return Path(uri.WithExtraExtension(ext).ToString());
-		#endif
+        AndroidContentURI uri(path_);
+        return Path(uri.WithExtraExtension(ext).ToString());
 	}
+    if(type_ == PathType::FILE_URI){
+        OHOSContentURI uri(path_);
+        return Path(uri.WithExtraExtension(ext).ToString());
+    }
 
 	_dbg_assert_(!ext.empty() && ext[0] == '.');
 	return Path(path_ + std::string(ext));
@@ -127,11 +138,13 @@ Path Path::WithExtraExtension(std::string_view ext) const {
 
 Path Path::WithReplacedExtension(const std::string &oldExtension, const std::string &newExtension) const {
 	if (type_ == PathType::CONTENT_URI) {
-		#if PPSSPP_PLATFORM(ANDROID)
-		AndroidContentURI uri(path_);
-		return Path(uri.WithReplacedExtension(oldExtension, newExtension).ToString());
-			#endif
+	    AndroidContentURI uri(path_);
+        return Path(uri.WithReplacedExtension(oldExtension, newExtension).ToString());
 	}
+    if (type_ == PathType::FILE_URI){
+        OHOSContentURI uri(path_);
+        return Path(uri.WithReplacedExtension(oldExtension, newExtension).ToString());
+    }
 
 	_dbg_assert_(!oldExtension.empty() && oldExtension[0] == '.');
 	_dbg_assert_(!newExtension.empty() && newExtension[0] == '.');
@@ -148,6 +161,10 @@ Path Path::WithReplacedExtension(const std::string &newExtension) const {
 		AndroidContentURI uri(path_);
 		return Path(uri.WithReplacedExtension(newExtension).ToString());
 	}
+    if (type_ == PathType::FILE_URI){
+        OHOSContentURI uri(path_);
+       	return Path(uri.WithReplacedExtension(newExtension).ToString());
+    }
 
 	_dbg_assert_(!newExtension.empty() && newExtension[0] == '.');
 	if (path_.empty()) {
@@ -160,11 +177,13 @@ Path Path::WithReplacedExtension(const std::string &newExtension) const {
 
 std::string Path::GetFilename() const {
 	if (type_ == PathType::CONTENT_URI) {
-		#if PPSSPP_PLATFORM(ANDROID)
 		AndroidContentURI uri(path_);
-		return uri.GetLastPart();
-		#endif
+        return uri.GetLastPart();
 	}
+    if (type_ == PathType::FILE_URI){
+        OHOSContentURI uri(path_);
+       	return uri.GetLastPart();
+    }
 	size_t pos = path_.rfind('/');
 	if (pos != std::string::npos) {
 		return path_.substr(pos + 1);
@@ -191,23 +210,28 @@ std::string GetExtFromString(std::string_view str) {
 
 std::string Path::GetFileExtension() const {
 	if (type_ == PathType::CONTENT_URI) {
-		#if PPSSPP_PLATFORM(ANDROID)
 		AndroidContentURI uri(path_);
         return uri.GetFileExtension();
-        #endif
 	}
+    if (type_ == PathType::FILE_URI){
+        OHOSContentURI uri(path_);
+         return uri.GetFileExtension();
+    }
 	return GetExtFromString(path_);
 }
 
 std::string Path::GetDirectory() const {
 	if (type_ == PathType::CONTENT_URI) {
 		// Unclear how meaningful this is.
-		#if PPSSPP_PLATFORM(ANDROID)
-		AndroidContentURI uri(path_);
+	    AndroidContentURI uri(path_);
 		uri.NavigateUp();
 		return uri.ToString();
-        #endif
 	}
+    if (type_ == PathType::FILE_URI){
+        OHOSContentURI uri(path_);
+        uri.NavigateUp();
+		return uri.ToString();
+    }
 
 	size_t pos = path_.rfind('/');
 	if (type_ == PathType::HTTP) {
@@ -245,13 +269,14 @@ std::string Path::GetDirectory() const {
 bool Path::FilePathContainsNoCase(std::string_view needle) const {
 	std::string haystack;
 	if (type_ == PathType::CONTENT_URI) {
-		#if PPSSPP_PLATFORM(ANDROID)
 		haystack = AndroidContentURI(path_).FilePath();
-		#endif
-	} else {
-		haystack = path_;
-	}
-	auto pred = [](char ch1, char ch2) { return std::toupper(ch1) == std::toupper(ch2); };
+    } else if (type_ == PathType::FILE_URI) {
+        haystack = OHOSContentURI(path_).FilePath();
+    }
+    else {
+        haystack = path_;
+    }
+    auto pred = [](char ch1, char ch2) { return std::toupper(ch1) == std::toupper(ch2); };
 	auto found = std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(), pred);
 	return found != haystack.end();
 }
@@ -293,8 +318,11 @@ std::string Path::ToCString() const {
 #endif
 
 std::string Path::ToVisualString(const char *relativeRoot) const {
-	if (type_ == PathType::CONTENT_URI) {
+    
+	if (type_ == PathType::CONTENT_URI) 
 		return AndroidContentURI(path_).ToVisualString();
+    if (type_ == PathType::FILE_URI) {
+		return OHOSContentURI(path_).ToVisualString();    
 #if PPSSPP_PLATFORM(WINDOWS)
 	} else if (type_ == PathType::NATIVE) {
 #if PPSSPP_PLATFORM(UWP) && !defined(__LIBRETRO__)
@@ -333,13 +361,20 @@ std::string Path::ToVisualString(const char *relativeRoot) const {
 bool Path::CanNavigateUp() const {
 	if (type_ == PathType::CONTENT_URI) {
 		return AndroidContentURI(path_).CanNavigateUp();
-	} else if (type_ == PathType::HTTP) {
+	}else if (type_ == PathType::FILE_URI){
+        return OHOSContentURI(path_).CanNavigateUp();
+    } else if (type_ == PathType::HTTP) {
 		size_t rootSlash = path_.find_first_of('/', strlen("https://"));
 		if (rootSlash == path_.npos || path_.size() == rootSlash + 1) {
 			// This means, "http://server" or "http://server/".  Can't go up.
 			return false;
 		}
 	}
+    #if PPSSPP_PLATFORM(OHOS)
+   if (endsWith(path_, "storage/Users/currentUser")) {
+		return false;
+	}
+    #endif
 	if (path_ == "/" || path_.empty()) {
 		return false;
 	}
@@ -348,12 +383,15 @@ bool Path::CanNavigateUp() const {
 
 Path Path::NavigateUp() const {
 	if (type_ == PathType::CONTENT_URI) {
-		#if PPSSPP_PLATFORM(ANDROID)
 		AndroidContentURI uri(path_);
 		uri.NavigateUp();
 		return Path(uri.ToString());
-		#endif
 	}
+    if (type_ == PathType::FILE_URI) {
+        OHOSContentURI uri(path_);
+        uri.NavigateUp();
+		return Path(uri.ToString());
+    }
 	std::string dir = GetDirectory();
 	return Path(dir);
 }
@@ -365,12 +403,15 @@ Path Path::GetRootVolume() const {
 	}
 
 	if (type_ == PathType::CONTENT_URI) {
-		#if PPSSPP_PLATFORM(ANDROID)
 		AndroidContentURI uri(path_);
 		AndroidContentURI rootPath = uri.WithRootFilePath("");
 		return Path(rootPath.ToString());
-		#endif
 	}
+    if (type_ == PathType::FILE_URI) {
+        OHOSContentURI uri(path_);
+        OHOSContentURI rootPath = uri.WithRootFilePath("");
+		return Path(rootPath.ToString());
+    }
 
 #if PPSSPP_PLATFORM(WINDOWS)
 	if (path_[1] == ':') {
@@ -395,6 +436,10 @@ Path Path::GetRootVolume() const {
 
 bool Path::IsAbsolute() const {
 	if (type_ == PathType::CONTENT_URI) {
+		// These don't exist in relative form.
+		return true;
+	}
+    if (type_ == PathType::FILE_URI) {
 		// These don't exist in relative form.
 		return true;
 	}
@@ -429,7 +474,6 @@ bool Path::ComputePathTo(const Path &other, std::string &path) const {
 	}
 
 	if (type_ == PathType::CONTENT_URI) {
-		#if PPSSPP_PLATFORM(ANDROID)
 		AndroidContentURI a(path_);
 		AndroidContentURI b(other.path_);
 		if (a.RootPath() != b.RootPath()) {
@@ -437,7 +481,14 @@ bool Path::ComputePathTo(const Path &other, std::string &path) const {
 			return false;
 		}
 		return a.ComputePathTo(b, path);
-		#endif
+	} else if (type_ == PathType::CONTENT_URI) {
+		OHOSContentURI a(path_);
+		OHOSContentURI b(other.path_);
+		if (a.RootPath() != b.RootPath()) {
+			// No common root, can't do anything
+			return false;
+		}
+		return a.ComputePathTo(b, path);
 	} else if (path_ == "/") {
 		path = other.path_.substr(1);
 		return true;

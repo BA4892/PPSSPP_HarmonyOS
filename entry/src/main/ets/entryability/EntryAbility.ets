@@ -33,17 +33,6 @@ export default class EntryAbility extends UIAbility {
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onDestroy');
   }
   async initApp(windowStage: window.WindowStage){
-    // let s = await fs.access(this.context.filesDir+"/psp.iso")
-    let s2 = await fs.access(this.context.filesDir+"/psp2.iso")
-    // if(!s){
-    //   const game = await this.context.resourceManager.getRawFileContent('psp.iso')
-    //   await writeFile(this.context.filesDir+"/psp.iso", game)
-    // }
-    if(!s2){
-      const game = await this.context.resourceManager.getRawFileContent('psp2.iso')
-      await writeFile(this.context.filesDir+"/psp2.iso", game)
-    }
-
 
     console.log("path xxxx"+ this.context.filesDir +  this.context.tempDir + this.context.resourceDir);
 

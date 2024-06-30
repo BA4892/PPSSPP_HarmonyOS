@@ -262,7 +262,7 @@ if(OPENXR AND NOT ARMV7_DEVICE)
 elseif(NOT OPENGL_LIBRARIES AND USING_GLES2)
 	set(OPENGL_LIBRARIES GLESv2 EGL)
 	if(OHOS)
-	set(OPENGL_LIBRARIES GLESv3 EGL)
+	set(OPENGL_LIBRARIES GLESv3 EGL )
 	endif()
 endif()
 
@@ -692,8 +692,12 @@ add_library(Common STATIC
 	Common/File/VFS/DirectoryReader.h
 	Common/File/AndroidStorage.h
 	Common/File/AndroidStorage.cpp
+    Common/File/OHOSStorage.h
+    Common/File/OHOSStorage.cpp
 	Common/File/AndroidContentURI.h
 	Common/File/AndroidContentURI.cpp
+	Common/File/OHOSContentURI.h
+    Common/File/OHOSContentURI.cpp
 	Common/File/DiskFree.h
 	Common/File/DiskFree.cpp
 	Common/File/Path.h
@@ -1636,7 +1640,7 @@ endif()
 if(ANDROID)
 	target_link_libraries(native log EGL OpenSLES)
 elseif(OHOS)
-    target_link_libraries(native hilog_ndk.z EGL OpenSLES libace_napi.z.so)
+    target_link_libraries(native hilog_ndk.z EGL OpenSLES libace_napi.z.so libohfileuri.so)
 elseif(WIN32)
 	target_link_libraries(native ws2_32 winmm)
 elseif(${CMAKE_SYSTEM_NAME} MATCHES "^(DragonFly|FreeBSD|NetBSD)$")

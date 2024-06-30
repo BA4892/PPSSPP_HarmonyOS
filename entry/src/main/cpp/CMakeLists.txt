@@ -77,5 +77,6 @@ target_link_libraries(entry PUBLIC libace_napi.z.so vulkan
                     libace_ndk.z.so
                     libnative_window.so
                     ppsspp_jni
+                    libohfileuri.so
    ${EGL-lib} ${GLES-lib} ${hilog-lib} ${libace-lib} ${libnapi-lib} ${libuv-lib} libc++.a
 )
