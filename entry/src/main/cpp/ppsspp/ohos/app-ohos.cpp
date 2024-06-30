@@ -17,6 +17,7 @@
 #include <atomic>
 
 #include "System/Display.h"
+#include "System/Request.h"
 #include "TimeUtil.h"
 #include "ohos/ohos-log.h"
 
@@ -64,6 +65,7 @@ enum class EmuThreadState {
 };
 
 static std::thread emuThread;
+static std::thread vulkanEmuThread;
 static std::atomic<int> emuThreadState((int)EmuThreadState::DISABLED);
 
 
@@ -175,23 +177,104 @@ void OHOSLogger::Log(const LogMessage &message)  {
 static OHOSGraphicsContext *graphicsContext;
 
 
+static  napi_threadsafe_function postCommand_tsfn;
+
+
 static void ProcessFrameCommands(napi_env env) {
 	while (!frameCommands.empty()) {
 		FrameCommand frameCmd;
 		frameCmd = frameCommands.front();
-		frameCommands.pop();
 		INFO_LOG(SYSTEM, "frameCommand '%s' '%s'", frameCmd.command.c_str(), frameCmd.params.c_str());
-// 		jstring cmd = env->NewStringUTF(frameCmd.command.c_str());
-// 		jstring param = env->NewStringUTF(frameCmd.params.c_str());
-// 		env->CallVoidMethod(nativeActivity, postCommand, cmd, param);
-// 		env->DeleteLocalRef(cmd);
-// 		env->DeleteLocalRef(param);
+        frameCommands.pop();
+        FrameCommand* thread_data = (FrameCommand*)malloc(sizeof(FrameCommand));
+        memcpy(&thread_data->command, &frameCmd.command, frameCmd.command.size() + 1);
+        memcpy(&thread_data->params, &frameCmd.params, frameCmd.params.size() + 1);
+        if(postCommand_tsfn){
+            napi_call_threadsafe_function(postCommand_tsfn, thread_data, napi_tsfn_nonblocking);
+        }
+	}
+}
+static void CallPostCommand(napi_env env, napi_value jsCb, void *context, void *data){
+    napi_value params[2];
+    FrameCommand* frameCmd = (FrameCommand *)data;
+    napi_create_string_utf8(env, frameCmd->command.c_str(), frameCmd->command.size(), &params[0]);
+    napi_create_string_utf8(env, frameCmd->params.c_str(), frameCmd->params.size(), &params[1]);
+    napi_call_function(env, nullptr, jsCb, 2, params, nullptr);
+    
+    free(frameCmd);
+}
+
+static napi_value onPostCommand(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value jsCb = nullptr;
+    napi_get_cb_info(env, info, &argc, &jsCb, nullptr, nullptr);
+     // 创建一个线程安全函数
+    napi_value resourceName = nullptr;
+    napi_create_string_utf8(env, "Thread-safe Function postCommand", NAPI_AUTO_LENGTH, &resourceName);
+    napi_create_threadsafe_function(env, jsCb, nullptr, resourceName, 0, 1, nullptr, nullptr, nullptr, CallPostCommand, &postCommand_tsfn);
+    return nullptr;
+}
+
+static void recalculateDpi() {
+	g_display.dpi = display_dpi_x;
+	g_display.dpi_scale_x = 240.0f / display_dpi_x;
+	g_display.dpi_scale_y = 240.0f / display_dpi_y;
+	g_display.dpi_scale_real_x = g_display.dpi_scale_x;
+	g_display.dpi_scale_real_y = g_display.dpi_scale_y;
+
+	g_display.dp_xres = display_xres * g_display.dpi_scale_x;
+	g_display.dp_yres = display_yres * g_display.dpi_scale_y;
+
+	g_display.pixel_in_dps_x = (float)g_display.pixel_xres / g_display.dp_xres;
+	g_display.pixel_in_dps_y = (float)g_display.pixel_yres / g_display.dp_yres;
+
+	INFO_LOG(G3D, "RecalcDPI: display_xres=%d display_yres=%d pixel_xres=%d pixel_yres=%d", display_xres, display_yres, g_display.pixel_xres, g_display.pixel_yres);
+	INFO_LOG(G3D, "RecalcDPI: g_dpi=%f g_dpi_scale_x=%f g_dpi_scale_y=%f dp_xres=%d dp_yres=%d", g_display.dpi, g_display.dpi_scale_x, g_display.dpi_scale_y, g_display.dp_xres, g_display.dp_yres);
+}
+
+static int refreshRate;
+static double displayDpi;
+void setDisplayParameters(int xres, int yres){
+   
+    INFO_LOG(G3D, "NativeApp.setDisplayParameters(%d x %d, dpi=%d, refresh=%0.2f)", xres, yres, displayDpi, refreshRate);
+    bool changed = false;
+	changed = changed || display_xres != xres || display_yres != yres;
+	changed = changed || display_dpi_x != displayDpi || display_dpi_y != displayDpi;
+	changed = changed || g_display.display_hz != refreshRate;
+	if (changed) {
+		display_xres = xres;
+		display_yres = yres;
+		display_dpi_x = displayDpi;
+		display_dpi_y = displayDpi;
+		g_display.display_hz = refreshRate;
+		recalculateDpi();
+		NativeResized();
+	}
+}
+void backbufferResize(int bufw, int bufh, int format){
+    INFO_LOG(SYSTEM, "NativeApp.backbufferResize(%d x %d)", bufw, bufh);
+
+	bool new_size = g_display.pixel_xres != bufw || g_display.pixel_yres != bufh;
+	int old_w = g_display.pixel_xres;
+	int old_h = g_display.pixel_yres;
+	// pixel_*res is the backbuffer resolution.
+	g_display.pixel_xres = bufw;
+	g_display.pixel_yres = bufh;
+	backbuffer_format = format;
+
+	recalculateDpi();
+
+	if (new_size) {
+		INFO_LOG(G3D, "Size change detected (previously %d,%d) - calling NativeResized()", old_w, old_h);
+		NativeResized();
+	} else {
+		INFO_LOG(G3D, "NativeApp::backbufferResize: Size didn't change.");
 	}
 }
 
 
 // Only used in OpenGL mode.
-static void EmuThreadFunc() {
+static void EmuThreadFunc(napi_env env) {
 	SetCurrentThreadName("EmuThread");
     INFO_LOG(SYSTEM, "Entering emu thread");
     // Wait for render loop to get started.
@@ -222,7 +305,7 @@ static void EmuThreadFunc() {
             NativeFrame(graphicsContext);
         }
         std::lock_guard<std::mutex> guard(frameCommandLock);
-        //ProcessFrameCommands(env);
+        ProcessFrameCommands(env);
     }
     
     INFO_LOG(SYSTEM, "QUIT_REQUESTED found, left EmuThreadFunc loop. Setting state to STOPPED.");
@@ -233,10 +316,10 @@ static void EmuThreadFunc() {
     INFO_LOG(SYSTEM, "Leaving emu thread");
 }
 
-static void EmuThreadStart() {
+static void EmuThreadStart(napi_env env) {
 	INFO_LOG(SYSTEM, "EmuThreadStart");
 	emuThreadState = (int)EmuThreadState::START_REQUESTED;
-	emuThread = std::thread(&EmuThreadFunc);
+	emuThread = std::thread(&EmuThreadFunc, env);
 }
 
 // touch handle
@@ -309,12 +392,13 @@ void VulkanEmuThread(void *wnd, napi_env env){
                 }else{
                     std::lock_guard<std::mutex> renderGuard(renderLock);
 				    NativeFrame(graphicsContext);
+                    {
+                        std::lock_guard<std::mutex> guard(frameCommandLock);
+                        ProcessFrameCommands(env);
+			        }
                 }
 			}
-			{
-				std::lock_guard<std::mutex> guard(frameCommandLock);
-				ProcessFrameCommands(env);
-			}
+			
 		}
 		INFO_LOG(G3D, "Leaving Vulkan main loop.");
 	} else {
@@ -337,18 +421,18 @@ void VulkanEmuThread(void *wnd, napi_env env){
 
 
 
-void VulkanRender(napi_env env,  void * window) {
+void DisplayRender(napi_env env,  void * window) {
     if(renderer_inited)
         return ;
     INFO_LOG(G3D, "Starting Vulkan submission thread");
-    g_display.pixel_xres = 1170;
-    g_display.pixel_yres = 1170;
-    g_display.dp_xres = 1170;
-    g_display.dp_yres = 1170;
-    g_Config.bRenderMultiThreading = true;
+//     g_display.pixel_xres = 1170;
+//     g_display.pixel_yres = 1170;
+//     g_display.dp_xres = 1170;
+//     g_display.dp_yres = 1170;
+//     g_Config.bRenderMultiThreading = true;
     desiredBackbufferSizeX = 339;
     desiredBackbufferSizeY = 333;
-    backbuffer_format = 1;
+
     
     napi_value resourceName;
     napi_deferred deferred;
@@ -360,23 +444,7 @@ void VulkanRender(napi_env env,  void * window) {
         .deferred = deferred,
         .window = window
     };
-    napi_create_async_work(
-        env, nullptr, resourceName,
-        [](napi_env env, void *data) {
-            BridgeCallbackInfo *info = (BridgeCallbackInfo *)data;
-            VulkanEmuThread(info->window, info->env);
-        },
-        [](napi_env env, napi_status status, void *data) {
-            BridgeCallbackInfo *info = (BridgeCallbackInfo *)data;
-            napi_delete_async_work(env, info->asyncWork);
-            delete info;
-            napi_value result;
-            napi_create_int32(env, 1, &result);
-            napi_resolve_deferred(env, info->deferred, result);
-        },
-        (void *)bridgeCallbackInfo, &bridgeCallbackInfo->asyncWork);
-    // 将异步工作排队，等待 Node.js 事件循环处理
-    napi_queue_async_work(env, bridgeCallbackInfo->asyncWork);
+    vulkanEmuThread = std::thread(&VulkanEmuThread, window, env);
     return;
 }
 
@@ -719,7 +787,7 @@ napi_value Native_Init(napi_env env, napi_callback_info info)
     		INFO_LOG(SYSTEM, "NativeApp.init() -- creating OpenGL context (EGL)");
     		graphicsContext = new OHOSOpenEGLGraphicsContext();
     		INFO_LOG(SYSTEM, "NativeApp.init() - launching emu thread");
-    		EmuThreadStart();
+    		EmuThreadStart(env);
     		break;
     	case (int)GPUBackend::VULKAN:
     	{
@@ -787,20 +855,20 @@ bool System_MakeRequest(SystemRequestType type, int requestId, const std::string
         PushCommand("browse_image", StringFromFormat("%d", requestId));
         return true;
     case SystemRequestType::BROWSE_FOR_FILE: {
-//         BrowseFileType fileType = (BrowseFileType)param3;
-//         std::string params = StringFromFormat("%d", requestId);
-//         switch (fileType) {
-//         case BrowseFileType::SOUND_EFFECT:
-//             PushCommand("browse_file_audio", params);
-//             break;
-//         case BrowseFileType::ZIP:
-//             PushCommand("browse_file_zip", params);
-//             break;
-//         default:
-//             PushCommand("browse_file", params);
-//             break;
-//         }
-//         return true;
+        BrowseFileType fileType = (BrowseFileType)param3;
+        std::string params = StringFromFormat("%d", requestId);
+        switch (fileType) {
+        case BrowseFileType::SOUND_EFFECT:
+            PushCommand("browse_file_audio", params);
+            break;
+        case BrowseFileType::ZIP:
+            PushCommand("browse_file_zip", params);
+            break;
+        default:
+            PushCommand("browse_file", params);
+            break;
+        }
+        return true;
     }
     case SystemRequestType::BROWSE_FOR_FOLDER:
         PushCommand("browse_folder", StringFromFormat("%d", requestId));
@@ -922,5 +990,161 @@ bool System_GetPropertyBool(SystemProperty prop) {
 #endif
     default:
         return false;
+    }
+}
+
+void computeDesiredBackbufferDimensions(){
+    getDesiredBackbufferSize(desiredBackbufferSizeX, desiredBackbufferSizeY);
+}
+
+
+static napi_value setDisplayParameters(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value params[4];
+    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    
+    int xres;
+    int yres;
+    napi_get_value_int32(env, params[0], &xres);
+    napi_get_value_int32(env, params[1], &yres);
+    napi_get_value_double(env, params[2], &displayDpi);
+    napi_get_value_int32(env, params[3], &refreshRate);
+    setDisplayParameters(xres, yres);
+    return nullptr;
+}
+static napi_value backbufferResize(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value params[4];
+    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    
+    int bufw;
+    int bufh;
+    int format;
+    napi_get_value_int32(env, params[0], &bufw);
+    napi_get_value_int32(env, params[1], &bufh);
+    napi_get_value_int32(env, params[3], &format);
+    backbufferResize(bufw, bufh, format);
+    return nullptr;
+   
+}
+
+
+static napi_value queryConfig(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value params[1];
+    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    size_t length;
+    napi_get_value_string_utf8(env, params[0], nullptr, 0, &length);
+    char *buf = (char *)malloc(length + 1);
+    napi_get_value_string_utf8(env, params[0], buf, length + 1 , NULL);
+    
+    std::string result = QueryConfig(buf);
+    napi_value jsResult;
+    
+    napi_create_string_utf8(env, result.c_str(), result.size(), &jsResult);
+    return jsResult;
+}
+static napi_value sendRequestResult(napi_env env, napi_callback_info info) {
+    
+    size_t argc = 4;
+    napi_value params[4];
+    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    
+    size_t length;
+    napi_get_value_string_utf8(env, params[2], nullptr, 0, &length);
+    char *buf = (char *)malloc(length + 1);
+    napi_get_value_string_utf8(env, params[2], buf, length + 1 , NULL);
+    if(length == 0){
+        buf = "(no value)";
+    }
+    int result;
+    napi_get_value_int32(env, params[1], &result);
+    int requestID;
+    napi_get_value_int32(env, params[0], &requestID);
+    if (result) {
+		g_requestManager.PostSystemSuccess(requestID, buf);
+	} else {
+		g_requestManager.PostSystemFailure(requestID);
+	}
+    free(buf);
+    return nullptr;
+}
+static napi_value keyDown(napi_env env, napi_callback_info info) {
+    
+    size_t argc = 3;
+    napi_value params[3];
+    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    
+    int deviceId;
+    int key;
+    bool  isRepeat;
+    napi_get_value_int32(env, params[0], &deviceId);
+    napi_get_value_int32(env, params[1], &key);
+    napi_get_value_bool(env, params[2], &isRepeat);
+  	KeyInput keyInput;
+	keyInput.deviceId = (InputDeviceID)deviceId;
+	keyInput.keyCode = (InputKeyCode)key;
+	keyInput.flags = KEY_DOWN;
+	if (isRepeat) {
+		keyInput.flags |= KEY_IS_REPEAT;
+	}
+    bool result = NativeKey(keyInput);
+    napi_value jsResult;
+    napi_get_boolean(env, result, &jsResult);
+    return jsResult;
+}
+static napi_value keyUp(napi_env env, napi_callback_info info) {
+    
+    size_t argc = 2;
+    napi_value params[2];
+    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    
+    int deviceId;
+    int key;
+    napi_get_value_int32(env, params[0], &deviceId);
+    napi_get_value_int32(env, params[1], &key);
+    
+    napi_value jsResult;
+    if (!renderer_inited) {
+        napi_get_boolean(env, false, &jsResult);
+		return jsResult; // could probably return true here too..
+	}
+	if (key == 0 && deviceId >= DEVICE_ID_PAD_0 && deviceId <= DEVICE_ID_PAD_9) {
+		// Ignore keycode 0 from pads. Stadia controllers seem to produce them when pressing L2/R2 for some reason, confusing things.
+        napi_get_boolean(env, false, &jsResult);
+		return jsResult;  // need to eat the key so it doesn't go through legacy path
+	}
+  	KeyInput keyInput;
+	keyInput.deviceId = (InputDeviceID)deviceId;
+	keyInput.keyCode = (InputKeyCode)key;
+	keyInput.flags = KEY_UP;
+    bool result = NativeKey(keyInput);
+   
+    napi_get_boolean(env, result,&jsResult);
+    return jsResult;
+}
+static napi_value isAtTopLevel(napi_env env, napi_callback_info info) {
+    
+    napi_value jsResult;
+    bool result = NativeIsAtTopLevel();
+    napi_get_boolean(env, result, &jsResult);
+    return jsResult;
+}
+
+void ExportApi(napi_env env, napi_value exports){
+     napi_property_descriptor desc[] = {
+       
+        { "queryConfig", nullptr, queryConfig, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "backbufferResize", nullptr, backbufferResize, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setDisplayParameters", nullptr, setDisplayParameters, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onPostCommand", nullptr, onPostCommand, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "sendRequestResult", nullptr, sendRequestResult, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "keyDown", nullptr, keyDown, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "keyUp", nullptr, keyUp, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "isAtTopLevel", nullptr, isAtTopLevel, nullptr, nullptr, nullptr, napi_default, nullptr }
+        
+    };
+    if (napi_ok != napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc)) {
+        ERROR_LOG(SYSTEM, "Export: napi_define_properties failed");
     }
 }

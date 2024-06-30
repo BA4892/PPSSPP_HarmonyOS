@@ -48,6 +48,9 @@ void OnSurfaceCreatedCB(OH_NativeXComponent *component, void *window)
     uint64_t height;
     int32_t xSize = OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
     PluginRender::window = window;
+    backbufferResize(width, height, 1);
+    setDisplayParameters(width, height);
+    computeDesiredBackbufferDimensions();
     if ((OH_NATIVEXCOMPONENT_RESULT_SUCCESS == xSize) && (nullptr != render)) {
 //         if (render->m_eglCore->EglContextInit(window, width, height)) {
 // //             render->m_eglCore->Background();
@@ -57,6 +60,7 @@ void OnSurfaceCreatedCB(OH_NativeXComponent *component, void *window)
 
 void OnSurfaceChangedCB(OH_NativeXComponent *component, void *window)
 {
+  
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_PRINT_DOMAIN, "Callback", "OnSurfaceChangedCB");
     if ((nullptr == component) || (nullptr == window)) {
         OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_PRINT_DOMAIN, "Callback",
@@ -64,6 +68,11 @@ void OnSurfaceChangedCB(OH_NativeXComponent *component, void *window)
         return;
     }
 
+    uint64_t width;
+    uint64_t height;
+    int32_t xSize = OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
+    backbufferResize(width, height, 1);
+    setDisplayParameters(width, height);
     char idStr[OH_XCOMPONENT_ID_LEN_MAX + 1] = { '\0' };
     uint64_t idSize = OH_XCOMPONENT_ID_LEN_MAX + 1;
     if (OH_NATIVEXCOMPONENT_RESULT_SUCCESS != OH_NativeXComponent_GetXComponentId(component, idStr, &idSize)) {
@@ -71,12 +80,13 @@ void OnSurfaceChangedCB(OH_NativeXComponent *component, void *window)
             "OnSurfaceChangedCB: Unable to get XComponent id");
         return;
     }
-
+    
     std::string id(idStr);
     auto render = PluginRender::GetInstance(id);
     if (nullptr != render) {
         OH_LOG_Print(LOG_APP, LOG_INFO, LOG_PRINT_DOMAIN, "Callback", "surface changed");
     }
+    
 }
 
 void OnSurfaceDestroyedCB(OH_NativeXComponent *component, void *window)
