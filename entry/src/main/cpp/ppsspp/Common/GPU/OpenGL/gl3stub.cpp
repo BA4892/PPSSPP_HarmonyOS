@@ -488,6 +488,8 @@ namespace gles3 {
     typedef void (*PFN_glBindFragDataLocationEXT)(GLuint program, GLuint color, const GLchar *name);
     typedef GLint (*PFN_glGetProgramResourceLocationIndexEXT)(GLuint program, GLenum programInterface, const GLchar *name);
     typedef GLint (*PFN_glGetFragDataIndexEXT)(GLuint program, const GLchar *name);
+    typedef void (*PFN_glBufferStorageEXT) (GLenum target, GLsizeiptr size, const void *data, GLbitfield flags);
+    typedef void (*PFN_glCopyImageSubDataOES) (GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei width, GLsizei height, GLsizei depth);
 
     /* Function pointer definitions */
     GL_APICALL void           (* GL_APIENTRY glReadBuffer) (GLenum mode);
@@ -725,11 +727,11 @@ namespace gles3 {
 
 #ifdef GL_EXT_buffer_storage
     /* EXT_buffer_storage */
-//     FIND_PROC(glBufferStorageEXT);
+    FIND_PROC(glBufferStorageEXT);
 #endif
 
     /* OES_copy_image, etc. */
-//     FIND_PROC(glCopyImageSubDataOES);
+    FIND_PROC(glCopyImageSubDataOES);
 
     #undef FIND_PROC
 

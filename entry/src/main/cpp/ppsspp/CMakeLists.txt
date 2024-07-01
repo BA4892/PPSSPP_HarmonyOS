@@ -932,7 +932,7 @@ add_library(vma STATIC
     ext/vma/vk_mem_alloc.h
 )
 
-if(USE_FFMPEG AND NOT OHOS)
+if(USE_FFMPEG)
 	if(NOT FFMPEG_DIR)
 		if(NOT USE_SYSTEM_FFMPEG)
 			if(ANDROID)
@@ -945,6 +945,16 @@ if(USE_FFMPEG AND NOT OHOS)
 				elseif(X86)
 					set(PLATFORM_ARCH "android/x86")
 				endif()
+			elseif(OHOS)
+                if(ARMV7)
+                    set(PLATFORM_ARCH "ohos/armv7")
+                elseif(ARM64)
+                    set(PLATFORM_ARCH "ohos/arm64")
+                elseif(X86_64)
+                    set(PLATFORM_ARCH "ohos/x86_64")
+                elseif(X86)
+                    set(PLATFORM_ARCH "ohos/x86")
+                endif()
 			elseif(IOS)
 				if(IOS_PLATFORM STREQUAL "TVOS")
 					set(PLATFORM_ARCH "tvos/arm64")
@@ -985,26 +995,24 @@ if(USE_FFMPEG AND NOT OHOS)
 			endif()
 		endif()
 	endif()
-
-	find_package(FFmpeg REQUIRED avcodec avformat avutil swresample swscale)
-	# Check if we need to use avcodec_(alloc|free)_frame instead of av_frame_(alloc|free)
-	# Check if we need to use const AVCodec
-	set(CMAKE_REQUIRED_LIBRARIES avcodec;avformat)
-	set(CMAKE_REQUIRED_FLAGS "-pedantic -Wall -Werror -Wno-unused-variable")
-	check_cxx_source_compiles("extern \"C\" {
-		#include <libavcodec/avcodec.h>
-		#include <libavformat/avformat.h>
-		}
-		static AVCodecContext *s_codec_context = NULL;
-		int main() {
-			const AVCodec *codec = avcodec_find_encoder(s_codec_context->codec_id);
-			return 0;
-		}
-		" HAVE_LIBAVCODEC_CONST_AVCODEC FAIL_REGEX "invalid conversion")
-
+        find_package(FFmpeg REQUIRED avcodec avformat avutil swresample swscale)
+        # Check if we need to use avcodec_(alloc|free)_frame instead of av_frame_(alloc|free)
+        # Check if we need to use const AVCodec
+        set(CMAKE_REQUIRED_LIBRARIES avcodec;avformat)
+        set(CMAKE_REQUIRED_FLAGS "-pedantic -Wall -Werror -Wno-unused-variable")
+        check_cxx_source_compiles("extern \"C\" {
+            #include <libavcodec/avcodec.h>
+            #include <libavformat/avformat.h>
+            }
+            static AVCodecContext *s_codec_context = NULL;
+            int main() {
+                const AVCodec *codec = avcodec_find_encoder(s_codec_context->codec_id);
+                return 0;
+            }
+            " HAVE_LIBAVCODEC_CONST_AVCODEC FAIL_REGEX "invalid conversion")
 	# Check if we need to use avcodec_alloc_context3 instead of stream->codec
 	# Check if we need to use av_frame_get_buffer instead of avcodec_default_get_buffer
-endif(USE_FFMPEG AND NOT OHOS)
+endif(USE_FFMPEG)
 
 find_package(ZLIB)
 if(ZLIB_FOUND AND NOT ANDROID AND NOT OHOS)
@@ -2462,20 +2470,20 @@ endif()
 target_compile_features(${CoreLibName} PUBLIC cxx_std_17)
 
 if(FFmpeg_FOUND)
-	target_compile_definitions(${CoreLibName} PRIVATE USE_FFMPEG=1)
-	if (HAVE_LIBAVCODEC_CONST_AVCODEC)
-		target_compile_definitions(${CoreLibName} PRIVATE HAVE_LIBAVCODEC_CONST_AVCODEC=1)
-	endif()
-	set_target_properties(${CoreLibName} PROPERTIES NO_SYSTEM_FROM_IMPORTED true)
-	target_include_directories(${CoreLibName} BEFORE PUBLIC ${FFmpeg_INCLUDE_avcodec})
-	target_link_libraries(${CoreLibName}
-		FFmpeg::avcodec
-		FFmpeg::avformat
-		FFmpeg::avutil
-		FFmpeg::swresample
-		FFmpeg::swscale
-		${ZLIB_LIBRARY}
-	)
+       target_compile_definitions(${CoreLibName} PRIVATE USE_FFMPEG=1)
+       if (HAVE_LIBAVCODEC_CONST_AVCODEC)
+           target_compile_definitions(${CoreLibName} PRIVATE HAVE_LIBAVCODEC_CONST_AVCODEC=1)
+       endif()
+       set_target_properties(${CoreLibName} PROPERTIES NO_SYSTEM_FROM_IMPORTED true)
+       target_include_directories(${CoreLibName} BEFORE PUBLIC ${FFmpeg_INCLUDE_avcodec})
+       target_link_libraries(${CoreLibName}
+           FFmpeg::avcodec
+           FFmpeg::avformat
+           FFmpeg::avutil
+           FFmpeg::swresample
+           FFmpeg::swscale
+           ${ZLIB_LIBRARY}
+       )
 endif()
 
 # Discord integration

@@ -128,19 +128,21 @@ void DispatchTouchEventCB(OH_NativeXComponent *component, void *window)
     }
     OH_NativeXComponent_TouchEvent touchEvent;
     OH_NativeXComponent_GetTouchEvent(component,window,&touchEvent);
-    int code = 0;
-    switch (touchEvent.type) { 
-        case OH_NATIVEXCOMPONENT_DOWN:
-        code =1026;
-        break;
-        case OH_NATIVEXCOMPONENT_UP:
-        code = 1028;
-        break;
-        case OH_NATIVEXCOMPONENT_MOVE:
-        code = 1025;
-    }
-    if(code!=0){
-        touchHandle(touchEvent.x, touchEvent.y, code, 0);
+    
+     for (int i = 0; i < touchEvent.numPoints; i++) {
+        OH_NativeXComponent_TouchPoint point = touchEvent.touchPoints[i];
+        int code = point.type;
+        switch (touchEvent.type) { 
+            case OH_NATIVEXCOMPONENT_DOWN:
+            code = 1026;
+            break;
+            case OH_NATIVEXCOMPONENT_UP:
+            code = 1028;
+            break;
+            case OH_NATIVEXCOMPONENT_MOVE:
+            code = 1025;
+        }
+        touchHandle(point.x, point.y, code, point.id);
     }
     std::string id(idStr);
     PluginRender *render = PluginRender::GetInstance(id);
