@@ -21,6 +21,7 @@
 #include "plugin_render.h"
 #include "../manager/plugin_manager.h"
 #include "../commons/common.h"
+#include "Common/VR/PPSSPPVR.h"
 #include "ppsspp/ohos/app-ohos.h"
 std::unordered_map<std::string, PluginRender *> PluginRender::m_instance;
 OH_NativeXComponent_Callback PluginRender::m_callback;
@@ -42,8 +43,6 @@ void OnSurfaceCreatedCB(OH_NativeXComponent *component, void *window)
         return;
     }
 
-    std::string id(idStr);
-    auto render = PluginRender::GetInstance(id);
     uint64_t width;
     uint64_t height;
     int32_t xSize = OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
@@ -51,16 +50,11 @@ void OnSurfaceCreatedCB(OH_NativeXComponent *component, void *window)
     backbufferResize(width, height, 1);
     setDisplayParameters(width, height);
     computeDesiredBackbufferDimensions();
-    if ((OH_NATIVEXCOMPONENT_RESULT_SUCCESS == xSize) && (nullptr != render)) {
-//         if (render->m_eglCore->EglContextInit(window, width, height)) {
-// //             render->m_eglCore->Background();
-//         }
-    }
+    DisplayRender((void *)PluginRender::window);
 }
 
 void OnSurfaceChangedCB(OH_NativeXComponent *component, void *window)
 {
-  
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_PRINT_DOMAIN, "Callback", "OnSurfaceChangedCB");
     if ((nullptr == component) || (nullptr == window)) {
         OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_PRINT_DOMAIN, "Callback",
@@ -71,21 +65,11 @@ void OnSurfaceChangedCB(OH_NativeXComponent *component, void *window)
     uint64_t width;
     uint64_t height;
     int32_t xSize = OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
-    backbufferResize(width, height, 1);
-    setDisplayParameters(width, height);
-    char idStr[OH_XCOMPONENT_ID_LEN_MAX + 1] = { '\0' };
-    uint64_t idSize = OH_XCOMPONENT_ID_LEN_MAX + 1;
-    if (OH_NATIVEXCOMPONENT_RESULT_SUCCESS != OH_NativeXComponent_GetXComponentId(component, idStr, &idSize)) {
-        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_PRINT_DOMAIN, "Callback",
-            "OnSurfaceChangedCB: Unable to get XComponent id");
-        return;
+    if(width != 0 && height != 0){
+        backbufferResize(width, height, 1);
+        setDisplayParameters(width, height);
     }
-    
-    std::string id(idStr);
-    auto render = PluginRender::GetInstance(id);
-    if (nullptr != render) {
-        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_PRINT_DOMAIN, "Callback", "surface changed");
-    }
+   
     
 }
 
@@ -127,22 +111,31 @@ void DispatchTouchEventCB(OH_NativeXComponent *component, void *window)
         return;
     }
     OH_NativeXComponent_TouchEvent touchEvent;
-    OH_NativeXComponent_GetTouchEvent(component,window,&touchEvent);
     
+    OH_NativeXComponent_GetTouchEvent(component,window, &touchEvent);
      for (int i = 0; i < touchEvent.numPoints; i++) {
         OH_NativeXComponent_TouchPoint point = touchEvent.touchPoints[i];
         int code = point.type;
         switch (touchEvent.type) { 
             case OH_NATIVEXCOMPONENT_DOWN:
-            code = 1026;
+            code = 2;
             break;
             case OH_NATIVEXCOMPONENT_UP:
-            code = 1028;
+            OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_PRINT_DOMAIN, "xxxtouchUp", "count %{public}d, type:  %{public}d id: %{public}d", touchEvent.numPoints, point.type, point.id);
+            code = 4;
             break;
             case OH_NATIVEXCOMPONENT_MOVE:
-            code = 1025;
+            code = 1;
+            break;
+            default:
+                OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_PRINT_DOMAIN, "xxxtouchUp", "count %{public}d, type:  %{public}d id: %{public}d", touchEvent.numPoints, point.type, point.id);
+				break;
         }
-        touchHandle(point.x, point.y, code, point.id);
+        if (code != 0) {
+//             OH_NativeXComponent_EventSourceType sourceType;
+//             OH_NativeXComponent_GetTouchEventSourceType(component, point.id, &sourceType);
+            touchHandle(point.x, point.y, code, point.id);
+        }
     }
     std::string id(idStr);
     PluginRender *render = PluginRender::GetInstance(id);

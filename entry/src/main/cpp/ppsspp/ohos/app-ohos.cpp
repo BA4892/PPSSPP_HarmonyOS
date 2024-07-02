@@ -180,7 +180,7 @@ static OHOSGraphicsContext *graphicsContext;
 static  napi_threadsafe_function postCommand_tsfn;
 
 
-static void ProcessFrameCommands(napi_env env) {
+static void ProcessFrameCommands() {
 	while (!frameCommands.empty()) {
 		FrameCommand frameCmd;
 		frameCmd = frameCommands.front();
@@ -305,7 +305,7 @@ static void EmuThreadFunc(napi_env env) {
             NativeFrame(graphicsContext);
         }
         std::lock_guard<std::mutex> guard(frameCommandLock);
-        ProcessFrameCommands(env);
+        ProcessFrameCommands();
     }
     
     INFO_LOG(SYSTEM, "QUIT_REQUESTED found, left EmuThreadFunc loop. Setting state to STOPPED.");
@@ -343,7 +343,7 @@ struct BridgeCallbackInfo {
     void* window;
 };
 
-void VulkanEmuThread(void *wnd, napi_env env){
+void VulkanEmuThread(void *wnd){
     SetCurrentThreadName("EmuThread");
 	if (!graphicsContext) {
 		ERROR_LOG(G3D, "runVulkanRenderLoop: Tried to enter without a created graphics context.");
@@ -394,7 +394,7 @@ void VulkanEmuThread(void *wnd, napi_env env){
 				    NativeFrame(graphicsContext);
                     {
                         std::lock_guard<std::mutex> guard(frameCommandLock);
-                        ProcessFrameCommands(env);
+                        ProcessFrameCommands();
 			        }
                 }
 			}
@@ -421,31 +421,12 @@ void VulkanEmuThread(void *wnd, napi_env env){
 
 
 
-void DisplayRender(napi_env env,  void * window) {
+void DisplayRender(void * window) {
     if(renderer_inited)
         return ;
     INFO_LOG(G3D, "Starting Vulkan submission thread");
-//     g_display.pixel_xres = 1170;
-//     g_display.pixel_yres = 1170;
-//     g_display.dp_xres = 1170;
-//     g_display.dp_yres = 1170;
-//     g_Config.bRenderMultiThreading = true;
-    desiredBackbufferSizeX = 339;
-    desiredBackbufferSizeY = 333;
-
-    
-    napi_value resourceName;
-    napi_deferred deferred;
-    napi_value promise;
-    napi_create_promise(env, &deferred, &promise);
-    napi_create_string_latin1(env, "startConnection", NAPI_AUTO_LENGTH, &resourceName);
-    BridgeCallbackInfo* bridgeCallbackInfo = new BridgeCallbackInfo{
-        .env = env,
-        .deferred = deferred,
-        .window = window
-    };
-    vulkanEmuThread = std::thread(&VulkanEmuThread, window, env);
-    return;
+    g_Config.bRenderMultiThreading = true;
+    vulkanEmuThread = std::thread(&VulkanEmuThread, window);
 }
 
 
@@ -625,17 +606,6 @@ static void parse_args(std::vector<std::string> &args, const std::string value) 
 
 
 
-bool System_AudioRecordingIsAvailable() {
-	return true;
-}
-
-bool System_AudioRecordingState() {
-	return false;
-}
-
-
-
-
 void System_AskForPermission(SystemPermission permission) {
 	switch (permission) {
 	case SYSTEM_PERMISSION_STORAGE:
@@ -645,11 +615,7 @@ void System_AskForPermission(SystemPermission permission) {
 }
 
 PermissionStatus System_GetPermissionStatus(SystemPermission permission) {
-	if (apiVersion < 23) {
-		return PERMISSION_STATUS_GRANTED;
-	} else {
-		return permissions[permission];
-	}
+	return PERMISSION_STATUS_GRANTED;
 }
 void correctRatio(int &sz_x, int &sz_y, float scale) {
 	float x = (float)sz_x;
@@ -777,7 +743,7 @@ napi_value Native_Init(napi_env env, napi_callback_info info)
         }
     #endif
     // force vulkan 
-    g_Config.iGPUBackend = (int)GPUBackend::OPENGL;
+//     g_Config.iGPUBackend = (int)GPUBackend::VULKAN;
     // No need to use EARLY_LOG anymore.
     
     retry:

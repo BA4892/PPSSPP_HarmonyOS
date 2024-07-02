@@ -6,27 +6,11 @@ import { display, mediaquery, promptAction, window } from '@kit.ArkUI';
 import { NativeApi } from 'libentry.so'
 
 
-class SizeManager extends XComponentController {
-  onSurfaceCreated(surfaceId: string): void {
-    console.log(`onSurfaceCreated surfaceId: ${surfaceId}`)
-    const surfaceWidth = this.getXComponentSurfaceRect().surfaceWidth
-
-    // const surfaceWidth = this.xComponentController.getXComponentSurfaceRect().surfaceWidth;
-    // const surfaceHeight = this.xComponentController.getXComponentSurfaceRect().surfaceHeight;
-    // this.xComponentContext.setDisplayParameters(surfaceWidth, surfaceHeight, displayClass?.densityDPI, displayClass?.refreshRate)
-  }
-  onSurfaceChanged(surfaceId: string, rect: SurfaceRect): void {
-    console.log(`onSurfaceCreated surfaceId: ${surfaceId}`)
-  }
-  onSurfaceDestroyed(surfaceId: string): void {
-  }
-}
 @Entry
 @Component
 struct Index {
   @State message: string = 'Hello World';
   private xComponentContext: NativeApi | undefined;
-  private sizeManager: SizeManager = new SizeManager();
   @State portraitFunc:mediaquery.MediaQueryResult|void|null = null;
   onBackPress() {
     if(this.xComponentContext){
@@ -58,6 +42,14 @@ struct Index {
     }
     if(command == "toast"){
         promptAction.showToast({message: params})
+    }
+    if (command === "recreate") {
+      let context = getContext(this) as common.Context;
+      context.getApplicationContext().killAllProcesses()
+    }
+    if (command === "finish" ) {
+      let context = getContext(this) as common.Context;
+      context.getApplicationContext().killAllProcesses()
     }
     if(command == 'rotate'){
       const rotString = this.xComponentContext?.queryConfig("screenRotation")
@@ -139,7 +131,6 @@ struct Index {
           id: 'xcomponentId',
           type: 'surface',
           libraryname: 'entry',
-          controller: this.sizeManager
         }).onLoad((xComponentContext?: object | NativeApi) => {
           if (xComponentContext) {
               this.xComponentContext = xComponentContext as NativeApi;

@@ -7,7 +7,6 @@
 
 
 static napi_value Add(napi_env env, napi_callback_info i) {
-    DisplayRender(env, (void *)PluginRender::window);
     napi_value sum;
     napi_create_double(env, 1 + 1, &sum);
     return sum;

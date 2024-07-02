@@ -12,7 +12,9 @@
 #include <ace/xcomponent/native_interface_xcomponent.h>
 
 napi_value Native_Init(napi_env env, napi_callback_info info);
-void DisplayRender(napi_env env, void *window);
+
+
+void DisplayRender(void *window);
 
 
 void ExportApi(napi_env env, napi_value exports);

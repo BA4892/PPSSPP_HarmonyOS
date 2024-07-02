@@ -1087,7 +1087,7 @@ static Matrix4x4 ComputeOrthoMatrix(float xres, float yres) {
 
 	// Compensate for rotated display if needed.
 	if (g_display.rotation != DisplayRotation::ROTATE_0) {
-// 		ortho = ortho * g_display.rot_matrix;
+		ortho = ortho * g_display.rot_matrix;
 	}
 	return ortho;
 }

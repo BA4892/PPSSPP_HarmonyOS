@@ -11,3 +11,4 @@
 **/.test
 /.appanalyzer
 entry/src/main/cpp/ppsspp/ext/
+entry/src/main/cpp/ppsspp/ffmpeg/

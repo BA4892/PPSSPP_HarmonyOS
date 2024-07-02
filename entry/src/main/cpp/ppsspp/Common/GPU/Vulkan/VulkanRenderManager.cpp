@@ -123,9 +123,7 @@ bool VKRGraphicsPipeline::Create(VulkanContext *vulkan, VkRenderPass compatibleR
 
 	double start = time_now_d();
 	VkPipeline vkpipeline;
-    ERROR_LOG(G3D, "creating graphics pipeline! result='%s'", tag_.c_str());
 	VkResult result = vkCreateGraphicsPipelines(vulkan->GetDevice(), desc->pipelineCache, 1, &pipe, nullptr, &vkpipeline);
-    ERROR_LOG(G3D, "creating graphics pipeline! result='%s' end", tag_.c_str());
 	double now = time_now_d();
 	double taken_ms_since_scheduling = (now - scheduleTime) * 1000.0;
 	double taken_ms = (now - start) * 1000.0;
