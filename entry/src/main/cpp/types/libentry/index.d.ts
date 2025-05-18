@@ -6,7 +6,7 @@ export interface NativeApi{
   setDisplayParameters:(display_xres: number , display_yres: number,dpi:number , refreshRate: number) =>void;
   backbufferResize:(bufferWidth: number, bufferHeight: boolean , format:number ) =>void;
   keyDown:(deviceId: number, key:number, isRepeat:boolean)=>boolean
-  keyUp:(deviceId: number, key:number )=>boolean
+  keyUp:(deviceId: number, key:number ) => boolean
   queryConfig:(queryName:string) =>string;
   isAtTopLevel:() =>boolean;
 }

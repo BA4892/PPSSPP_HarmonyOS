@@ -406,8 +406,10 @@ static int DefaultAndroidHwScale() {
 		return 3 + 1;
 	}
 	return 0;
+#elif PPSSPP_PLATFORM(OHOS)
+        return 3;
 #else
-	return 1;
+        return 1;
 #endif
 }
 

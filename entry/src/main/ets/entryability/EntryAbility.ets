@@ -33,22 +33,22 @@ export default class EntryAbility extends UIAbility {
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onDestroy');
   }
   async initApp(windowStage: window.WindowStage){
-
     console.log("path xxxx"+ this.context.filesDir +  this.context.tempDir + this.context.resourceDir);
-
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
         hilog.error(0x0000, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err) ?? '');
         return;
       }
-      hilog.info(0x0000, 'testTag', 'Succeeded in loading the content.');
+      setTimeout(()=>{
+        windowStage.getMainWindowSync().setWindowSystemBarEnable([])
+      }, 2000)
+      //
     });
   }
   onWindowStageCreate(windowStage: window.WindowStage): void {
     // Main window is created, set main page for this ability
-    hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
-    this.initApp(windowStage)
 
+    this.initApp(windowStage)
 
   }
 

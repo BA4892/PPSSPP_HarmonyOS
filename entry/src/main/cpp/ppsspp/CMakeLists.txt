@@ -1323,6 +1323,10 @@ if(ANDROID)
       ohos/OHOSOpenGLContext.h
       ohos/OHOSVulkanContext.cpp
       ohos/OHOSVulkanContext.h
+      ohos/OHOSAudio.cpp
+      ohos/OHOSAudio.h
+      ohos/OpenSLContext.cpp
+      ohos/OpenSLContext.h
  )
 	# No target
 elseif(IOS AND NOT LIBRETRO)

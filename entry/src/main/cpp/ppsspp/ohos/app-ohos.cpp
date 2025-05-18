@@ -19,6 +19,7 @@
 #include "System/Display.h"
 #include "System/Request.h"
 #include "TimeUtil.h"
+#include "ohos/OHOSAudio.h"
 #include "ohos/ohos-log.h"
 
 #include "Common/Log.h"
@@ -68,6 +69,7 @@ static std::thread emuThread;
 static std::thread vulkanEmuThread;
 static std::atomic<int> emuThreadState((int)EmuThreadState::DISABLED);
 
+OHOSAudioState *g_audioState;
 
 struct FrameCommand {
 	FrameCommand() {}
@@ -682,10 +684,11 @@ std::vector<std::string> System_GetCameraDeviceList() {
 }
 
 
+napi_value audioInit(napi_env env, napi_callback_info info);
 
 napi_value Native_Init(napi_env env, napi_callback_info info)
 {
-    
+  
     DEBUG_LOG(SYSTEM, "NativeApp.init() -- begin");
     
     std::lock_guard<std::mutex> guard(renderLock);
@@ -745,7 +748,7 @@ napi_value Native_Init(napi_env env, napi_callback_info info)
     // force vulkan 
 //     g_Config.iGPUBackend = (int)GPUBackend::VULKAN;
     // No need to use EARLY_LOG anymore.
-    
+    audioInit(env, info);
     retry:
     	switch (g_Config.iGPUBackend) {
     	case (int)GPUBackend::OPENGL:
@@ -796,7 +799,7 @@ void System_LaunchUrl(LaunchUrlType urlType, const char *url) {
     }
 }
 
-// Android implementation of callbacks to the Java part of the app
+// OHOS implementation of callbacks to the js part of the app
 void System_Toast(std::string_view text) { PushCommand("toast", std::string(text)); }
 
 
@@ -807,7 +810,7 @@ bool System_MakeRequest(SystemRequestType type, int requestId, const std::string
         PushCommand("finish", "");
         return true;
     case SystemRequestType::RESTART_APP:
-        PushCommand("graphics_restart", param1);
+        PushCommand("restart", param1);
         return true;
     case SystemRequestType::RECREATE_ACTIVITY:
         PushCommand("recreate", param1);
@@ -941,7 +944,7 @@ bool System_GetPropertyBool(SystemProperty prop) {
         return false;
 #endif
     case SYSPROP_CAN_JIT:
-        return true;
+        return false;// TODO 检查是否支持
     case SYSPROP_ANDROID_SCOPED_STORAGE:
          return true;
     case SYSPROP_HAS_KEYBOARD:
@@ -1096,10 +1099,63 @@ static napi_value isAtTopLevel(napi_env env, napi_callback_info info) {
     napi_get_boolean(env, result, &jsResult);
     return jsResult;
 }
+napi_value audioInit(napi_env env, napi_callback_info info) {
+    sampleRate = optimalSampleRate;
+	if (optimalSampleRate == 0) {
+		sampleRate = 44100;
+	}
+	if (optimalFramesPerBuffer > 0) {
+		framesPerBuffer = optimalFramesPerBuffer;
+	} else {
+		framesPerBuffer = 512;
+	}
+    // Some devices have totally bonkers buffer sizes like 8192. They will have terrible latency anyway, so to avoid having to
+	// create extra smart buffering code, we'll just let their regular mixer deal with it, missing the fast path (as if they had one...)
+	if (framesPerBuffer > 512) {
+		framesPerBuffer = 512;
+		sampleRate = 44100;
+	}
+    INFO_LOG(AUDIO, "NativeApp.audioInit() -- Using OpenSL audio! frames/buffer: %i	 optimal sr: %i	 actual sr: %i", optimalFramesPerBuffer, optimalSampleRate, sampleRate);
+	if (!g_audioState) {
+		g_audioState = OHOSAudio_Init(&NativeMix, framesPerBuffer, sampleRate);
+	} else {
+		ERROR_LOG(AUDIO, "Audio state already initialized");
+	}
+    OHOSAudio_Resume(g_audioState);
+    napi_value jsResult;
+    return jsResult;
+}
+static napi_value audioShutdown(napi_env env, napi_callback_info info) {
+    if (g_audioState) {
+		OHOSAudio_Shutdown(g_audioState);
+		g_audioState = nullptr;
+	} else {
+		ERROR_LOG(AUDIO, "Audio state already shutdown!");
+	}
+}
+static napi_value audioRecording_1SetSampleRate(napi_env env, napi_callback_info info) {
+	OHOSAudio_Recording_SetSampleRate(g_audioState, sampleRate);
+    return nullptr;
+}
+
+static napi_value audioRecording_1Start(napi_env env, napi_callback_info info) {
+	OHOSAudio_Recording_Start(g_audioState);
+    return nullptr;
+}
+
+static napi_value audioRecording_1Stop(napi_env env, napi_callback_info info) {
+	OHOSAudio_Recording_Stop(g_audioState);
+    return nullptr;
+}
+
 
 void ExportApi(napi_env env, napi_value exports){
      napi_property_descriptor desc[] = {
-       
+        { "audioInit", nullptr, audioInit, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "audioShutdown", nullptr, audioShutdown, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "audioRecording_1SetSampleRate", nullptr, audioRecording_1SetSampleRate, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "audioRecording_1Start", nullptr, audioRecording_1Start, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "audioRecording_1Stop", nullptr, audioRecording_1Stop, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "queryConfig", nullptr, queryConfig, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "backbufferResize", nullptr, backbufferResize, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setDisplayParameters", nullptr, setDisplayParameters, nullptr, nullptr, nullptr, napi_default, nullptr },
@@ -1108,7 +1164,6 @@ void ExportApi(napi_env env, napi_value exports){
         { "keyDown", nullptr, keyDown, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "keyUp", nullptr, keyUp, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "isAtTopLevel", nullptr, isAtTopLevel, nullptr, nullptr, nullptr, napi_default, nullptr }
-        
     };
     if (napi_ok != napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc)) {
         ERROR_LOG(SYSTEM, "Export: napi_define_properties failed");

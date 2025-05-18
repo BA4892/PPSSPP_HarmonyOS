@@ -90,6 +90,9 @@
 #endif
 #if PPSSPP_PLATFORM(OHOS)
 #include "ppsspp/ohos/TestRunner.h"
+#include "ppsspp/ohos/OHOSAudio.h"
+extern OHOSAudioState *g_audioState;
+
 #endif
 #if PPSSPP_PLATFORM(ANDROID)
 
@@ -682,6 +685,17 @@ void GameSettingsScreen::CreateAudioSettings(UI::ViewGroup *audioSettings) {
 
 	// Show OpenSL debug info
 	const std::string audioErrorStr = AndroidAudio_GetErrorString(g_audioState);
+	if (!audioErrorStr.empty()) {
+		audioSettings->Add(new InfoItem(a->T("Audio Error"), audioErrorStr));
+	}
+#endif
+    
+#if PPSSPP_PLATFORM(OHOS)
+	CheckBox *extraAudio = audioSettings->Add(new CheckBox(&g_Config.bExtraAudioBuffering, a->T("AudioBufferingForBluetooth", "Bluetooth-friendly buffer (slower)")));
+	extraAudio->SetEnabledPtr(&g_Config.bEnableSound);
+
+	// Show OpenSL debug info
+	const std::string audioErrorStr = OHOSAudio_GetErrorString(g_audioState);
 	if (!audioErrorStr.empty()) {
 		audioSettings->Add(new InfoItem(a->T("Audio Error"), audioErrorStr));
 	}

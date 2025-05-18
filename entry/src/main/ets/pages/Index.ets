@@ -9,7 +9,6 @@ import { NativeApi } from 'libentry.so'
 @Entry
 @Component
 struct Index {
-  @State message: string = 'Hello World';
   private xComponentContext: NativeApi | undefined;
   @State portraitFunc:mediaquery.MediaQueryResult|void|null = null;
   onBackPress() {
@@ -45,7 +44,22 @@ struct Index {
     }
     if (command === "recreate") {
       let context = getContext(this) as common.Context;
-      context.getApplicationContext().killAllProcesses()
+      setTimeout(()=>{
+        context.getApplicationContext().restartApp({
+          bundleName: 'com.xiaobai.ppsspp',
+          abilityName: 'EntryAbility'
+        })
+      }, 2000)
+    }
+    if (command === "restart") {
+      let context = getContext(this) as common.Context;
+      setTimeout(()=>{
+        context.getApplicationContext().restartApp({
+          bundleName: 'com.xiaobai.ppsspp',
+          abilityName: 'EntryAbility'
+        })
+      }, 2000)
+
     }
     if (command === "finish" ) {
       let context = getContext(this) as common.Context;
@@ -88,7 +102,6 @@ struct Index {
     if(this.xComponentContext){
       this.xComponentContext.onPostCommand((c,p)=>{ this.processCommand(c,p) })
       this.checkDisplayParameters();
-      this.xComponentContext.add(1,2 );
     }
   }
   private onPortrait(result: mediaquery.MediaQueryResult){
@@ -125,23 +138,24 @@ struct Index {
   }
 
   build() {
-    Row() {
-      Column() {
-        XComponent({
-          id: 'xcomponentId',
-          type: 'surface',
-          libraryname: 'entry',
-        }).onLoad((xComponentContext?: object | NativeApi) => {
-          if (xComponentContext) {
-              this.xComponentContext = xComponentContext as NativeApi;
-              this.onInit();
-          }
-        })
-          .width('100%')
-          .height('100%')
-      }
+    Stack({alignContent: Alignment.Center}) {
+      XComponent({
+        id: 'xcomponentId',
+        type: 'surface',
+        libraryname: 'entry',
+      }).onLoad((xComponentContext?: object | NativeApi) => {
+        if (xComponentContext) {
+          this.xComponentContext = xComponentContext as NativeApi;
+          this.onInit();
+        }
+      })
+      .backgroundColor(Color.Black)
       .width('100%')
+      .height('100%')
     }
     .height('100%')
+    .height('100%')
+    .backgroundColor(Color.Black)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM, SafeAreaEdge.TOP])
   }
 }
