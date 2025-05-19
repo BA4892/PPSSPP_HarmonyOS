@@ -1018,6 +1018,9 @@ static napi_value sendRequestResult(napi_env env, napi_callback_info info) {
     size_t argc = 4;
     napi_value params[4];
     napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    if (!renderer_inited) {
+		return nullptr; 
+	}
     
     size_t length;
     napi_get_value_string_utf8(env, params[2], nullptr, 0, &length);
@@ -1043,7 +1046,9 @@ static napi_value keyDown(napi_env env, napi_callback_info info) {
     size_t argc = 3;
     napi_value params[3];
     napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
-    
+    if (!renderer_inited) {
+		return nullptr; 
+	}
     int deviceId;
     int key;
     bool  isRepeat;
@@ -1063,21 +1068,19 @@ static napi_value keyDown(napi_env env, napi_callback_info info) {
     return jsResult;
 }
 static napi_value keyUp(napi_env env, napi_callback_info info) {
-    
     size_t argc = 2;
     napi_value params[2];
     napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
-    
+    if (!renderer_inited) {
+		return nullptr; 
+	}
     int deviceId;
     int key;
     napi_get_value_int32(env, params[0], &deviceId);
     napi_get_value_int32(env, params[1], &key);
     
     napi_value jsResult;
-    if (!renderer_inited) {
-        napi_get_boolean(env, false, &jsResult);
-		return jsResult; // could probably return true here too..
-	}
+   
 	if (key == 0 && deviceId >= DEVICE_ID_PAD_0 && deviceId <= DEVICE_ID_PAD_9) {
 		// Ignore keycode 0 from pads. Stadia controllers seem to produce them when pressing L2/R2 for some reason, confusing things.
         napi_get_boolean(env, false, &jsResult);
@@ -1092,6 +1095,161 @@ static napi_value keyUp(napi_env env, napi_callback_info info) {
     napi_get_boolean(env, result,&jsResult);
     return jsResult;
 }
+static napi_value joystickAxis(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value params[4];
+    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    if (!renderer_inited) {
+		return nullptr; 
+	}
+    int deviceId;
+    int axisIds;
+    int values;
+    int count;
+  
+    napi_get_value_int32(env, params[0], &deviceId);
+    napi_get_value_int32(env, params[1], &axisIds);
+    napi_get_value_int32(env, params[2], &values);
+    napi_get_value_int32(env, params[3], &count);
+    AxisInput *axis = new AxisInput[count];
+    for (int i = 0; i < count; i++) {
+		axis[i].deviceId = (InputDeviceID)(int)deviceId;
+		axis[i].axisId = (InputAxis)(int)axisIdBuffer[i];
+		axis[i].value = valueBuffer[i];
+	}
+    NativeAxis(axis, count);
+	delete[] axis;
+    napi_value jsResult;
+    napi_get_boolean(env, true, &jsResult);
+    return jsResult;
+}
+static napi_value mouse(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value params[4];
+    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    if (!renderer_inited) {
+		return nullptr; 
+	}
+    int x;
+    int y;
+    int button;
+    int action;
+    napi_get_value_int32(env, params[0], &x);
+    napi_get_value_int32(env, params[1], &y);
+    napi_get_value_int32(env, params[2], &y);
+    napi_get_value_int32(env, params[3], &y);
+    
+    TouchInput input{};
+
+	static float last_x = 0.0f;
+	static float last_y = 0.0f;
+
+	if (x == -1.0f) {
+		x = last_x;
+	} else {
+		last_x = x;
+	}
+	if (y == -1.0f) {
+		y = last_y;
+	} else {
+		last_y = y;
+	}
+    x *= g_display.dpi_scale;
+	y *= g_display.dpi_scale;
+    if (button == 0) {
+		// It's a pure mouse move.
+		input.flags = TOUCH_MOUSE | TOUCH_MOVE;
+		input.x = x;
+		input.y = y;
+		input.id = 0;
+	} else {
+		input.buttons = button;
+		input.x = x;
+		input.y = y;
+		switch (action) {
+		case 1:
+			input.flags = TOUCH_MOUSE | TOUCH_DOWN;
+			break;
+		case 2:
+			input.flags = TOUCH_MOUSE | TOUCH_UP;
+			break;
+		}
+		input.id = 0;
+	}
+	INFO_LOG(System, "New-style mouse event: %f %f %d %d -> x: %f y: %f buttons: %d flags: %04x", x, y, button, action, input.x, input.y, input.buttons, input.flags);
+	NativeTouch(input);
+    if (button) {
+		KeyInput input{};
+		input.deviceId = DEVICE_ID_MOUSE;
+		switch (button) {
+		case 1: input.keyCode = NKCODE_EXT_MOUSEBUTTON_1; break;
+		case 2: input.keyCode = NKCODE_EXT_MOUSEBUTTON_2; break;
+		case 3: input.keyCode = NKCODE_EXT_MOUSEBUTTON_3; break;
+		default: WARN_LOG(Log::System, "Unexpected mouse button %d", button);
+		}
+		input.flags = action == 1 ? KEY_DOWN : KEY_UP;
+		if (input.keyCode != 0) {
+			NativeKey(input);
+		}
+	}
+    napi_value jsResult;
+    napi_get_boolean(env, true, &jsResult);
+    return jsResult;
+}
+static napi_value mouseWheelEvent(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value params[2];
+    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    
+    float x;
+    float y;
+    napi_get_value_int32(env, params[0], &x);
+    napi_get_value_int32(env, params[1], &y);
+    
+    napi_value jsResult;
+    if (!renderer_inited) {
+        napi_get_boolean(env, false, &jsResult);
+		return jsResult; // could probably return true here too..
+	}
+    
+    int wheelDelta = y * 30.0f;
+	if (wheelDelta > 500) wheelDelta = 500;
+	if (wheelDelta < -500) wheelDelta = -500;
+    KeyInput key;
+	key.deviceId = DEVICE_ID_MOUSE;
+	if (wheelDelta < 0) {
+		key.keyCode = NKCODE_EXT_MOUSEWHEEL_DOWN;
+		wheelDelta = -wheelDelta;
+	} else {
+		key.keyCode = NKCODE_EXT_MOUSEWHEEL_UP;
+	}
+    // There's no separate keyup event for mousewheel events,
+	// so we release it with a slight delay.
+	key.flags = KEY_DOWN | KEY_HASWHEELDELTA | (wheelDelta << 16);
+    napi_value jsResult;
+    bool result = NativeKey(key);
+    napi_get_boolean(env, result,&jsResult);
+    return jsResult;
+}
+static napi_value mouseDelta(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value params[2];
+    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    float x;
+    float y;
+    napi_get_value_int32(env, params[0], &x);
+    napi_get_value_int32(env, params[1], &y);
+
+    napi_value jsResult;
+    if (!renderer_inited) {
+        napi_get_boolean(env, false, &jsResult);
+		return jsResult; // could probably return true here too..
+	}
+    NativeMouseDelta(x, y);
+    napi_get_boolean(env, true, &jsResult);
+    return jsResult;
+}
+
 static napi_value isAtTopLevel(napi_env env, napi_callback_info info) {
     
     napi_value jsResult;
@@ -1163,6 +1321,9 @@ void ExportApi(napi_env env, napi_value exports){
         { "sendRequestResult", nullptr, sendRequestResult, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "keyDown", nullptr, keyDown, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "keyUp", nullptr, keyUp, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "joystickAxis", nullptr, joystickAxis, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "mouseWheelEvent", nullptr, mouseWheelEvent, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "mouseDelta", nullptr, mouseDelta, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "isAtTopLevel", nullptr, isAtTopLevel, nullptr, nullptr, nullptr, napi_default, nullptr }
     };
     if (napi_ok != napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc)) {
