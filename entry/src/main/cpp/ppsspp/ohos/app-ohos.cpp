@@ -135,6 +135,24 @@ static std::map<SystemPermission, PermissionStatus> permissions;
 
 #define MessageBox(a, b, c, d) OH_LOG_Print(LOG_APP_NAME, level, LOG_DOMAIN, "EglCore","%{public}s %s",(b), (c));
 
+bool canJit(){
+    unsigned char code[] = {
+        0xc0, 0x03, 0x5f, 0xd6      // ret                    (返回)
+    };
+    size_t code_size = sizeof(code);
+    void *mem = mmap(NULL, code_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem == MAP_FAILED) {
+        return false;
+    }
+    memcpy(mem, code, code_size);
+    if (mprotect(mem, code_size, PROT_READ | PROT_EXEC) == -1) {
+        munmap(code, code_size);
+        return false;
+    } else {
+       return true;
+    }
+}
+
 void OHOSLogger::Log(const LogMessage &message)  {
     OHOS::LogLevel mode;
     switch (message.level) {
@@ -944,7 +962,7 @@ bool System_GetPropertyBool(SystemProperty prop) {
         return false;
 #endif
     case SYSPROP_CAN_JIT:
-        return false;// TODO 检查是否支持
+        return canJit();// TODO 检查是否支持
     case SYSPROP_ANDROID_SCOPED_STORAGE:
          return true;
     case SYSPROP_HAS_KEYBOARD:
