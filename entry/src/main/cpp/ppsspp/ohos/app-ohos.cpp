@@ -13,6 +13,7 @@
 #include <sstream>
 #include <queue>
 #include <mutex>
+#include <sys/mman.h>
 #include <thread>
 #include <atomic>
 
@@ -706,9 +707,7 @@ napi_value audioInit(napi_env env, napi_callback_info info);
 
 napi_value Native_Init(napi_env env, napi_callback_info info)
 {
-  
     DEBUG_LOG(SYSTEM, "NativeApp.init() -- begin");
-    
     std::lock_guard<std::mutex> guard(renderLock);
 	renderer_inited = false;
 	exitRenderLoop = false;
@@ -1031,6 +1030,31 @@ static napi_value queryConfig(napi_env env, napi_callback_info info) {
     napi_create_string_utf8(env, result.c_str(), result.size(), &jsResult);
     return jsResult;
 }
+static napi_value sendMessage(napi_env env, napi_callback_info info){
+    size_t argc = 2;
+    napi_value params[2];
+    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    size_t length;
+    napi_get_value_string_utf8(env, params[0], nullptr, 0, &length);
+    char *msg = (char *)malloc(length);
+    napi_get_value_string_utf8(env, params[0], msg, length, NULL);
+    napi_get_value_string_utf8(env, params[1], nullptr, 0, &length);
+    char *prm = (char *)malloc(length + 1);
+    napi_get_value_string_utf8(env, params[1], prm, length + 1, NULL);
+    if (strcmp(msg, "safe_insets")) {
+		INFO_LOG(SYSTEM, "Got insets: %s", prm);
+		// We don't bother with supporting exact rectangular regions. Safe insets are good enough.
+		int left, right, top, bottom;
+		if (4 == sscanf(prm, "%d:%d:%d:%d", &left, &right, &top, &bottom)) {
+			g_safeInsetLeft = (float)left * g_display.dpi_scale_x;
+			g_safeInsetRight = (float)right * g_display.dpi_scale_x;
+			g_safeInsetTop = (float)top * g_display.dpi_scale_y;
+			g_safeInsetBottom = (float)bottom * g_display.dpi_scale_y;
+		}
+	}
+    return nullptr;
+    
+}
 static napi_value sendRequestResult(napi_env env, napi_callback_info info) {
     
     size_t argc = 4;
@@ -1069,7 +1093,7 @@ static napi_value keyDown(napi_env env, napi_callback_info info) {
 	}
     int deviceId;
     int key;
-    bool  isRepeat;
+    bool isRepeat;
     napi_get_value_int32(env, params[0], &deviceId);
     napi_get_value_int32(env, params[1], &key);
     napi_get_value_bool(env, params[2], &isRepeat);
@@ -1120,23 +1144,40 @@ static napi_value joystickAxis(napi_env env, napi_callback_info info) {
     if (!renderer_inited) {
 		return nullptr; 
 	}
+    
     int deviceId;
-    int axisIds;
-    int values;
     int count;
-  
+    
     napi_get_value_int32(env, params[0], &deviceId);
-    napi_get_value_int32(env, params[1], &axisIds);
-    napi_get_value_int32(env, params[2], &values);
     napi_get_value_int32(env, params[3], &count);
+    uint32_t axisIdsLength;
+    uint32_t valuesLength;
+    napi_get_array_length(env, params[1], &axisIdsLength);
+    napi_get_array_length(env, params[2], &valuesLength);
+    _dbg_assert_(count <= axisIdsLength);
+	_dbg_assert_(count <= valuesLength);
+    int* axisIds = (int*)malloc(axisIdsLength * sizeof(int));
+    float* values = (float*)malloc(valuesLength * sizeof(float));
+    for (uint32_t i = 0; i < count; i++) {
+        napi_value element;
+        napi_get_element(env, params[1], i, &element);
+        int id;
+        napi_get_value_int32(env, element, &id);
+        axisIds[i] = id;
+        napi_get_element(env, params[3], i, &element);
+        double value;
+        napi_get_value_double(env, element, &value);
+        axisIds[i] = value;
+    }
     AxisInput *axis = new AxisInput[count];
     for (int i = 0; i < count; i++) {
 		axis[i].deviceId = (InputDeviceID)(int)deviceId;
-		axis[i].axisId = (InputAxis)(int)axisIdBuffer[i];
-		axis[i].value = valueBuffer[i];
+		axis[i].axisId = (InputAxis)(int)axisIds[i];
+		axis[i].value = values[i];
 	}
     NativeAxis(axis, count);
 	delete[] axis;
+    delete[] values;
     napi_value jsResult;
     napi_get_boolean(env, true, &jsResult);
     return jsResult;
@@ -1148,14 +1189,14 @@ static napi_value mouse(napi_env env, napi_callback_info info) {
     if (!renderer_inited) {
 		return nullptr; 
 	}
-    int x;
-    int y;
+    double x;
+    double y;
     int button;
     int action;
-    napi_get_value_int32(env, params[0], &x);
-    napi_get_value_int32(env, params[1], &y);
-    napi_get_value_int32(env, params[2], &y);
-    napi_get_value_int32(env, params[3], &y);
+    napi_get_value_double(env, params[0], &x);
+    napi_get_value_double(env, params[1], &y);
+    napi_get_value_int32(env, params[2], &button);
+    napi_get_value_int32(env, params[3], &action);
     
     TouchInput input{};
 
@@ -1172,8 +1213,8 @@ static napi_value mouse(napi_env env, napi_callback_info info) {
 	} else {
 		last_y = y;
 	}
-    x *= g_display.dpi_scale;
-	y *= g_display.dpi_scale;
+    x *= g_display.dpi_scale_x;
+	y *= g_display.dpi_scale_y;
     if (button == 0) {
 		// It's a pure mouse move.
 		input.flags = TOUCH_MOUSE | TOUCH_MOVE;
@@ -1181,7 +1222,7 @@ static napi_value mouse(napi_env env, napi_callback_info info) {
 		input.y = y;
 		input.id = 0;
 	} else {
-		input.buttons = button;
+		//input.buttons = button;
 		input.x = x;
 		input.y = y;
 		switch (action) {
@@ -1194,7 +1235,7 @@ static napi_value mouse(napi_env env, napi_callback_info info) {
 		}
 		input.id = 0;
 	}
-	INFO_LOG(System, "New-style mouse event: %f %f %d %d -> x: %f y: %f buttons: %d flags: %04x", x, y, button, action, input.x, input.y, input.buttons, input.flags);
+	INFO_LOG(SYSTEM, "New-style mouse event: %f %f %d %d -> x: %f y: %f buttons: %d flags: %04x", x, y, button, action, input.x, input.y,  input.flags);
 	NativeTouch(input);
     if (button) {
 		KeyInput input{};
@@ -1203,7 +1244,7 @@ static napi_value mouse(napi_env env, napi_callback_info info) {
 		case 1: input.keyCode = NKCODE_EXT_MOUSEBUTTON_1; break;
 		case 2: input.keyCode = NKCODE_EXT_MOUSEBUTTON_2; break;
 		case 3: input.keyCode = NKCODE_EXT_MOUSEBUTTON_3; break;
-		default: WARN_LOG(Log::System, "Unexpected mouse button %d", button);
+		default: WARN_LOG(SYSTEM, "Unexpected mouse button %d", button);
 		}
 		input.flags = action == 1 ? KEY_DOWN : KEY_UP;
 		if (input.keyCode != 0) {
@@ -1214,22 +1255,7 @@ static napi_value mouse(napi_env env, napi_callback_info info) {
     napi_get_boolean(env, true, &jsResult);
     return jsResult;
 }
-static napi_value mouseWheelEvent(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value params[2];
-    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
-    
-    float x;
-    float y;
-    napi_get_value_int32(env, params[0], &x);
-    napi_get_value_int32(env, params[1], &y);
-    
-    napi_value jsResult;
-    if (!renderer_inited) {
-        napi_get_boolean(env, false, &jsResult);
-		return jsResult; // could probably return true here too..
-	}
-    
+void mouseWheelHandle(float  x, float y){
     int wheelDelta = y * 30.0f;
 	if (wheelDelta > 500) wheelDelta = 500;
 	if (wheelDelta < -500) wheelDelta = -500;
@@ -1244,19 +1270,31 @@ static napi_value mouseWheelEvent(napi_env env, napi_callback_info info) {
     // There's no separate keyup event for mousewheel events,
 	// so we release it with a slight delay.
 	key.flags = KEY_DOWN | KEY_HASWHEELDELTA | (wheelDelta << 16);
-    napi_value jsResult;
-    bool result = NativeKey(key);
-    napi_get_boolean(env, result,&jsResult);
-    return jsResult;
+    NativeKey(key);
 }
+static napi_value mouseWheelEvent(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value params[2];
+    napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
+    double x;
+    double y;
+    napi_get_value_double(env, params[0], &x);
+    napi_get_value_double(env, params[1], &y);
+    if (!renderer_inited) {
+		return nullptr; // could probably return true here too..
+	}
+    mouseWheelHandle(x,y);
+    return nullptr;
+}
+
 static napi_value mouseDelta(napi_env env, napi_callback_info info) {
     size_t argc = 2;
     napi_value params[2];
     napi_get_cb_info(env, info, &argc, params, nullptr, nullptr);
-    float x;
-    float y;
-    napi_get_value_int32(env, params[0], &x);
-    napi_get_value_int32(env, params[1], &y);
+    double  x;
+    double y;
+    napi_get_value_double(env, params[0], &x);
+    napi_get_value_double(env, params[1], &y);
 
     napi_value jsResult;
     if (!renderer_inited) {
@@ -1327,6 +1365,7 @@ static napi_value audioRecording_1Stop(napi_env env, napi_callback_info info) {
 
 void ExportApi(napi_env env, napi_value exports){
      napi_property_descriptor desc[] = {
+        { "native_init", nullptr, Native_Init, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "audioInit", nullptr, audioInit, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "audioShutdown", nullptr, audioShutdown, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "audioRecording_1SetSampleRate", nullptr, audioRecording_1SetSampleRate, nullptr, nullptr, nullptr, napi_default, nullptr },
@@ -1337,6 +1376,7 @@ void ExportApi(napi_env env, napi_value exports){
         { "setDisplayParameters", nullptr, setDisplayParameters, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "onPostCommand", nullptr, onPostCommand, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "sendRequestResult", nullptr, sendRequestResult, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "sendMessage", nullptr, sendMessage, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "keyDown", nullptr, keyDown, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "keyUp", nullptr, keyUp, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "joystickAxis", nullptr, joystickAxis, nullptr, nullptr, nullptr, napi_default, nullptr },

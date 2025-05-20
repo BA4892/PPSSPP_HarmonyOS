@@ -22,6 +22,7 @@
 
 #include "plugin_manager.h"
 #include "../commons/common.h"
+#include "ohos/app-ohos.h"
 
 PluginManager PluginManager::m_pluginManager;
 
@@ -130,6 +131,14 @@ void PluginManager::RegisterLifecycle(napi_env env, napi_value exports, int64_t 
         }
     }
 }
+void UIInputAxisEventCallback(OH_NativeXComponent *comp,
+        ArkUI_UIInputEvent *event, ArkUI_UIInputEvent_Type type) {
+    int32_t sourceType = OH_ArkUI_UIInputEvent_GetSourceType(event);
+    double yVal = OH_ArkUI_AxisEvent_GetVerticalAxisValue(event);
+    double xVal = OH_ArkUI_AxisEvent_GetHorizontalAxisValue(event);
+    mouseWheelHandle(xVal, yVal);
+}
+
 
 void PluginManager::Export(napi_env env, napi_value exports)
 {
@@ -164,6 +173,7 @@ void PluginManager::Export(napi_env env, napi_value exports)
         context->SetNativeXComponent(id, nativeXComponent);
         auto render = context->GetRender(id);
         OH_NativeXComponent_RegisterCallback(nativeXComponent, &PluginRender::m_callback);
+        OH_NativeXComponent_RegisterUIInputEventCallback(nativeXComponent, &UIInputAxisEventCallback, ARKUI_UIINPUTEVENT_TYPE_AXIS);
         if (nullptr != render) {
             render->Export(env, exports);
         }

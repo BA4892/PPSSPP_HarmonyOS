@@ -13,12 +13,9 @@
 
 napi_value Native_Init(napi_env env, napi_callback_info info);
 
-
 void DisplayRender(void *window);
 
-
 void ExportApi(napi_env env, napi_value exports);
-
 
 void setDisplayParameters(int xres, int yres);
 void backbufferResize(int xres, int yres, int format);
@@ -27,4 +24,5 @@ void computeDesiredBackbufferDimensions();
 
 
 void touchHandle(float x, float y, int code, int pointerId);
+void mouseWheelHandle(float x, float y);
 

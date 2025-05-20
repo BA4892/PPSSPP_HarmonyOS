@@ -4,19 +4,6 @@
 #include "napi/native_api.h"
 #include "ppsspp/ohos/app-ohos.h"
 
-
-
-static napi_value Add(napi_env env, napi_callback_info i) {
-    napi_value sum;
-    napi_create_double(env, 1 + 1, &sum);
-    return sum;
-}
-
-
-
-
-
-
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
    

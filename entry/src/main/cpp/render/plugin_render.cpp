@@ -61,7 +61,6 @@ void OnSurfaceChangedCB(OH_NativeXComponent *component, void *window)
             "OnSurfaceChangedCB: component or window is null");
         return;
     }
-
     uint64_t width;
     uint64_t height;
     int32_t xSize = OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);

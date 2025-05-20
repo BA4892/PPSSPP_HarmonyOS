@@ -4,8 +4,13 @@ import picker from '@ohos.file.picker';
 import common from '@ohos.app.ability.common'
 import { display, mediaquery, promptAction, window } from '@kit.ArkUI';
 import { NativeApi } from 'libentry.so'
+import { InputAxis, translateAxis, translateController, translateKeyboard } from './constants.ts';
 
-
+interface  XComponentAttrs{
+  id: string
+  type: XComponentType
+  libraryname: string
+}
 @Entry
 @Component
 struct Index {
@@ -87,10 +92,43 @@ struct Index {
       if(this.xComponentContext){
         this.xComponentContext.setDisplayParameters(displayClass?.width, displayClass?.height, displayClass?.densityDPI, displayClass?.refreshRate)
       }
-      displayClass.getCutoutInfo()
-
+      this.sendSafeInsets()
     } catch (exception) {
       console.error('Failed to obtain the default display object. Code: ' + JSON.stringify(exception));
+    }
+  }
+  aboutToAppear(): void {
+
+    window.getLastWindow(getContext(this), (err, data) => {
+      data.on('windowSizeChange', async  (size) => {
+        this.sendSafeInsets()
+      });
+    });
+  }
+  async sendSafeInsets(){
+    const displayClass = display.getDefaultDisplaySync();
+    const cutoutInfo = await displayClass.getCutoutInfo()
+    if (cutoutInfo.boundingRects.length > 0){
+      let top = 0;
+      let bottom = 0;
+      let left = 0;
+      let right = 0;
+      let out = cutoutInfo.boundingRects[0]
+      if (displayClass.rotation == 0){
+        top = out.top + out.height;
+      } else if(displayClass.rotation == 1){
+        left = out.width;
+      } else if(displayClass.rotation == 2){
+       // right = out.width;
+      } else {
+        left = out.width;
+      }
+      console.log(`Safe Area Insets:
+                Top: ${top},
+                Bottom: ${bottom},
+                Left: ${left},
+                Right: ${right}`);
+      this.xComponentContext?.sendMessage("safe_insets", `${left}:${right}:${top}:${bottom}`)
     }
   }
   onPageShow(): void {
@@ -98,15 +136,17 @@ struct Index {
     this.changeOrientation("0");
   }
 
+
+
   onInit(){
     if(this.xComponentContext){
       this.xComponentContext.onPostCommand((c,p)=>{ this.processCommand(c,p) })
       this.checkDisplayParameters();
+      const context = getContext(this);
+      //this.xComponentContext.native_init(context.resourceDir, context.filesDir, context.cacheDir)
     }
   }
-  private onPortrait(result: mediaquery.MediaQueryResult){
-    console.log("xxxx", result.matches, result.media)
-  }
+
   private changeOrientation(rotString: string | undefined) {
     let ori = window.Orientation.AUTO_ROTATION;
     switch ( parseInt(rotString|| "0")){
@@ -136,23 +176,60 @@ struct Index {
       lastWindow.setPreferredOrientation(ori)
     });
   }
-
+  xComponentAttrs: XComponentAttrs = {
+    id: 'xcomponentId1',
+    type: XComponentType.SURFACE,
+    libraryname: 'entry'
+  }
   build() {
     Stack({alignContent: Alignment.Center}) {
-      XComponent({
-        id: 'xcomponentId',
-        type: 'surface',
-        libraryname: 'entry',
-      }).onLoad((xComponentContext?: object | NativeApi) => {
+      XComponent(this.xComponentAttrs).onLoad((xComponentContext?: object | NativeApi) => {
         if (xComponentContext) {
           this.xComponentContext = xComponentContext as NativeApi;
           this.onInit();
         }
       })
+      .key("onKeyEvent")
+      .focusable(true)
+      .defaultFocus(true)
       .backgroundColor(Color.Black)
       .width('100%')
       .height('100%')
     }
+    .onKeyEvent((e)=>{
+      // DEVICE_ID_KEYBOARD 1
+      let code = 0;
+      let deviceId = 0;
+      if(e.keySource == KeySource.Keyboard){
+        deviceId = 1
+        code = translateKeyboard(e.keyCode);
+      }else {
+        deviceId = 10
+        promptAction.showToast({message: "手柄Id:" + e.deviceId})
+        code = translateController(e.keyCode);
+      }
+      if(e.type == KeyType.Up){
+        this.xComponentContext?.keyUp(deviceId, code);
+      }else{
+        this.xComponentContext?.keyDown(deviceId, code, false);
+      }
+      e.stopPropagation()
+    }).onFocusAxisEvent((event)=>{
+      // DEVICE_ID_PAD_0 10
+      let deviceId = 10
+      let axisIds: number[] = []
+      let values: number[] = []
+      for(const key of event.axisMap.keys()){
+        const id = translateAxis(key)
+        const value = event.axisMap.get(key)
+        if(value){
+          axisIds.push(id)
+          values.push(value * 0x7FFE)
+        }
+      }
+      this.xComponentContext?.joystickAxis(deviceId, axisIds, values, axisIds.length);
+      event.stopPropagation()
+    })
     .height('100%')
     .height('100%')
     .backgroundColor(Color.Black)
