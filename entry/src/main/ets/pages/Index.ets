@@ -5,6 +5,7 @@ import common from '@ohos.app.ability.common'
 import { display, mediaquery, promptAction, window } from '@kit.ArkUI';
 import { NativeApi } from 'libentry.so'
 import { InputAxis, translateAxis, translateController, translateKeyboard } from './constants.ts';
+import { JSON } from '@kit.ArkTS';
 
 interface  XComponentAttrs{
   id: string
@@ -205,7 +206,6 @@ struct Index {
         code = translateKeyboard(e.keyCode);
       }else {
         deviceId = 10
-        promptAction.showToast({message: "手柄Id:" + e.deviceId})
         code = translateController(e.keyCode);
       }
       if(e.type == KeyType.Up){
@@ -213,18 +213,21 @@ struct Index {
       }else{
         this.xComponentContext?.keyDown(deviceId, code, false);
       }
+      //this.xComponentContext?.joystickAxis(10, [0,1], [0.004, -0.003], 2);
       e.stopPropagation()
     }).onFocusAxisEvent((event)=>{
+
       // DEVICE_ID_PAD_0 10
       let deviceId = 10
       let axisIds: number[] = []
       let values: number[] = []
+
       for(const key of event.axisMap.keys()){
         const id = translateAxis(key)
         const value = event.axisMap.get(key)
         if(value){
           axisIds.push(id)
-          values.push(value * 0x7FFE)
+          values.push(value)
         }
       }
       this.xComponentContext?.joystickAxis(deviceId, axisIds, values, axisIds.length);
